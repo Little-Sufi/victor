@@ -43,6 +43,10 @@ public final class VictorAssistantCore {
     public static final String PREFS_NAME = "victor_assistant_prefs";
     public static final String KEY_GEMINI_API_KEY = "gemini_api_key";
     public static final String KEY_PC_BRIDGE_URL = "pc_bridge_url";
+    public static final String KEY_AI_PROVIDER = "ai_provider";
+    public static final String KEY_AI_ENDPOINT = "ai_endpoint";
+    public static final String KEY_AI_API_KEY = "ai_api_key";
+    public static final String KEY_AI_MODEL = "ai_model";
 
     private VictorAssistantCore() {
     }
@@ -215,9 +219,34 @@ public final class VictorAssistantCore {
             }
         }
 
-        // 4. Security Posture, Business & Telemetry
-        if (lower.contains("security") && (lower.contains("report") || lower.contains("audit") || lower.contains("posture"))) {
-            return VictorSecurityEngine.generatePostureReport(ctx);
+        // 4. Security Posture, Cyber Recon, Business & Telemetry
+        if (lower.startsWith("scan ") || lower.startsWith("port scan ") || lower.startsWith("audit http")) {
+            String target = text.replaceFirst("(?i)^(port\\s+scan|audit\\s+http|scan)\\s+", "").trim();
+            return VictorSecurityEngine.scanTarget(target);
+        }
+        if (lower.contains("audit apps") || lower.equals("list apps") || lower.equals("apps")) {
+            return VictorSecurityEngine.auditInstalledApps(ctx);
+        }
+        if (lower.contains("security") && (lower.contains("report") || lower.contains("audit") || lower.contains("posture") || lower.contains("tools") || lower.contains("arsenal"))) {
+            return VictorSecurityEngine.generatePostureReport(ctx)
+                    + "\n\nNative Recon Commands:\n• scan <host/IP> (20-port TCP socket probe)\n• scan https://example.com (HTTP/TLS header audit)\n• audit apps (User vs System package inventory)";
+        }
+        if (lower.startsWith("add lead ") && text.contains(":")) {
+            String[] segs = text.substring(9).split(":", 3);
+            String client = segs.length > 0 ? segs[0].trim() : "";
+            String scope = segs.length > 1 ? segs[1].trim() : "Advisory";
+            double usd = 0.0;
+            if (segs.length > 2) {
+                try {
+                    usd = Double.parseDouble(segs[2].replaceAll("[^0-9.]", ""));
+                } catch (Exception ignored) {
+                }
+            }
+            if (client.isEmpty()) {
+                return "Usage: add lead <client>: <scope>: <amount_usd>";
+            }
+            long id = vault.addLead(client, scope, usd, "active");
+            return "Recorded real engagement #" + id + ": " + client + " ($" + Math.round(usd) + ").";
         }
         if (lower.contains("scout") || lower.contains("lead") || lower.contains("business") || lower.contains("revenue")) {
             return VictorBusinessEngine.scoutOpportunities(ctx);
@@ -225,8 +254,21 @@ public final class VictorAssistantCore {
         if (lower.contains("briefing") || lower.contains("daily digest")) {
             return VictorBusinessEngine.generateDailyBriefing(ctx);
         }
-        if (lower.contains("battery") || lower.contains("status") || lower.contains("telemetry") || lower.contains("ram")) {
-            return "Android Telemetry:\n" + getTelemetry(ctx).toString();
+        if (lower.contains("memory") || lower.equals("vault")) {
+            List<String> all = vault.queryItems("", "", 12);
+            return all.isEmpty()
+                    ? "Cognitive Vault is empty. Store knowledge with: learn <fact>, teach rule <rule>, or save note <title>: <body>."
+                    : "Cognitive Vault (" + all.size() + " recent nodes):\n" + String.join("\n", all);
+        }
+        if (lower.contains("battery") || lower.contains("status") || lower.contains("telemetry") || lower.contains("ram") || lower.contains("system") && lower.contains("check")) {
+            JSONObject tel = getTelemetry(ctx);
+            return "### Android Host Telemetry\n"
+                    + "Device: " + tel.optString("device") + " (Android " + tel.optString("android_version") + ")\n"
+                    + "Battery: " + tel.optInt("battery_percent") + "%\n"
+                    + "CPU Load: " + tel.optInt("cpu_percent") + "% (" + tel.optInt("cpu_cores") + " cores)\n"
+                    + "RAM: " + tel.optString("ram_used") + " / " + tel.optString("ram_total") + " (" + tel.optInt("ram_percent") + "%)\n"
+                    + "Storage: " + tel.optString("disk_free") + "\n"
+                    + "PC Link: " + tel.optString("pc_link_label");
         }
 
         // 5. Cognitive Vault, Notes & PDF Publisher
@@ -570,66 +612,136 @@ public final class VictorAssistantCore {
 
     public static String queryGemini(Context ctx, VictorVaultDb vault, String prompt) {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String apiKey = prefs.getString(KEY_GEMINI_API_KEY, "").trim();
+        String provider = prefs.getString(KEY_AI_PROVIDER, "gemini").trim().toLowerCase(Locale.ROOT);
+        String apiKey = prefs.getString(KEY_AI_API_KEY, "").trim();
         if (apiKey.isEmpty()) {
-            return "No Gemini API key configured yet. Tap 'SYSTEM / KEYS' in the top bar to save your Gemini API key, or run smartphone commands directly (open <app>, flashlight on, battery status, call <contact>, security report, create pdf <title>: <body>).";
+            apiKey = prefs.getString(KEY_GEMINI_API_KEY, "").trim();
         }
+        String customEndpoint = prefs.getString(KEY_AI_ENDPOINT, "").trim();
+        String model = prefs.getString(KEY_AI_MODEL, "").trim();
+
+        if (!"ollama".equals(provider) && apiKey.isEmpty()) {
+            return "No AI API key configured yet. Tap 'SETUP' at the top-right to configure Gemini, OpenRouter, Groq, OpenAI, or your local/LAN Ollama URL — OR use built-in Android commands (open <app>, flashlight on, scan 127.0.0.1, security report, pair pc <url> <code>, learn <fact>, add lead <client>: <scope>: <usd>).";
+        }
+
+        List<String> rules = vault.queryItems("rule", "", 5);
+        List<String> facts = vault.queryItems("fact", "", 5);
+        String systemPrompt = "You are VICTOR (Virtual Intelligence Created to Outsmart Reality), a robotic autonomous AI Assistant running natively on Android. "
+                + "Address user concisely as Sir. STRICT GROUNDING: NEVER invent, fabricate, or pretend device telemetry, notifications, files, PC outputs, or live prices. "
+                + "If you need a device or PC action executed instead of guessing, reply cleanly with either [[LOCAL_CMD:<command>]] or [[PC_CHAT:<prompt>]]. "
+                + "Verified Device Telemetry: " + getTelemetry(ctx).toString()
+                + "\nPaired PC Status: " + VictorPcLinkClient.getPairedLabel(ctx)
+                + "\nRules: " + rules + "\nFacts: " + facts;
+
         try {
-            List<String> rules = vault.queryItems("rule", "", 5);
-            List<String> facts = vault.queryItems("fact", "", 5);
-            String systemCtx = "You are VICTOR (Virtual Intelligence Created to Outsmart Reality), a robotic autonomous AI Assistant running natively on Android. "
-                    + "Address user concisely as Sir. STRICT GROUNDING: NEVER invent, fabricate, or pretend device telemetry, notifications, files, PC outputs, or live prices. "
-                    + "If you need a device or PC action executed instead of guessing, reply cleanly with either [[LOCAL_CMD:<command>]] or [[PC_CHAT:<prompt>]]. "
-                    + "Verified Device Telemetry: " + getTelemetry(ctx).toString()
-                    + "\nPaired PC Status: " + VictorPcLinkClient.getPairedLabel(ctx)
-                    + "\nRules: " + rules + "\nFacts: " + facts + "\nUser prompt: " + prompt;
-
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(15000);
-            conn.setDoOutput(true);
-
-            JSONObject part = new JSONObject().put("text", systemCtx);
-            JSONObject body = new JSONObject().put("contents", new JSONArray().put(
-                    new JSONObject().put("parts", new JSONArray().put(part))));
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            int code = conn.getResponseCode();
-            BufferedReader br = new BufferedReader(new InputStreamReader(
-                    code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(), StandardCharsets.UTF_8));
-            StringBuilder resp = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) {
-                resp.append(line);
-            }
-            if (code >= 200 && code < 300) {
-                JSONObject json = new JSONObject(resp.toString());
-                String reply = json.getJSONArray("candidates")
-                        .getJSONObject(0)
-                        .getJSONObject("content")
-                        .getJSONArray("parts")
-                        .getJSONObject(0)
-                        .getString("text").trim();
-                java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[\\[LOCAL_CMD:([^\\]]+)\\]\\]").matcher(reply);
-                if (lm.find()) {
-                    String innerCmd = lm.group(1).trim();
-                    if (!innerCmd.equalsIgnoreCase(prompt)) {
-                        return executeNaturalCommand(ctx, innerCmd);
+            String reply;
+            if ("gemini".equals(provider) && customEndpoint.isEmpty()) {
+                String gemModel = model.isEmpty() ? "gemini-2.5-flash" : model;
+                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent?key=" + apiKey);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(20000);
+                conn.setDoOutput(true);
+                JSONObject part = new JSONObject().put("text", systemPrompt + "\nUser prompt: " + prompt);
+                JSONObject body = new JSONObject().put("contents", new JSONArray().put(
+                        new JSONObject().put("parts", new JSONArray().put(part))));
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                int code = conn.getResponseCode();
+                String resp = readHttpStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+                if (code < 200 || code >= 300) {
+                    return "Gemini API error (" + code + "): " + resp;
+                }
+                reply = new JSONObject(resp).getJSONArray("candidates")
+                        .getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                        .getJSONObject(0).getString("text").trim();
+            } else {
+                String ep = customEndpoint;
+                String usedModel = model;
+                if (ep.isEmpty()) {
+                    switch (provider) {
+                        case "openrouter":
+                            ep = "https://openrouter.ai/api/v1/chat/completions";
+                            if (usedModel.isEmpty()) usedModel = "openrouter/free";
+                            break;
+                        case "groq":
+                            ep = "https://api.groq.com/openai/v1/chat/completions";
+                            if (usedModel.isEmpty()) usedModel = "llama-3.3-70b-versatile";
+                            break;
+                        case "ollama":
+                            ep = "http://127.0.0.1:11434/v1/chat/completions";
+                            if (usedModel.isEmpty()) usedModel = "llama3.2";
+                            break;
+                        default:
+                            ep = "https://api.openai.com/v1/chat/completions";
+                            if (usedModel.isEmpty()) usedModel = "gpt-4o-mini";
+                            break;
                     }
+                } else if ("ollama".equals(provider) && !ep.endsWith("/chat/completions") && !ep.endsWith("/api/chat")) {
+                    ep = ep.replaceAll("/+$", "") + "/v1/chat/completions";
                 }
-                java.util.regex.Matcher pm = java.util.regex.Pattern.compile("\\[\\[PC_CHAT:([^\\]]+)\\]\\]").matcher(reply);
-                if (pm.find()) {
-                    return VictorPcLinkClient.askPcVictor(ctx, pm.group(1).trim());
+                URL url = new URL(ep);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                if (!apiKey.isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
                 }
-                return reply;
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(25000);
+                conn.setDoOutput(true);
+                JSONArray msgs = new JSONArray()
+                        .put(new JSONObject().put("role", "system").put("content", systemPrompt))
+                        .put(new JSONObject().put("role", "user").put("content", prompt));
+                JSONObject body = new JSONObject()
+                        .put("model", usedModel.isEmpty() ? "gpt-4o-mini" : usedModel)
+                        .put("messages", msgs);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                int code = conn.getResponseCode();
+                String resp = readHttpStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+                if (code < 200 || code >= 300) {
+                    return provider.toUpperCase(Locale.ROOT) + " API error (" + code + "): " + resp;
+                }
+                JSONObject j = new JSONObject(resp);
+                if (j.has("choices")) {
+                    reply = j.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim();
+                } else if (j.has("message")) {
+                    reply = j.getJSONObject("message").getString("content").trim();
+                } else {
+                    reply = resp;
+                }
             }
-            return "Gemini API error (" + code + "): " + resp;
+
+            java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[\\[LOCAL_CMD:([^\\]]+)\\]\\]").matcher(reply);
+            if (lm.find()) {
+                String innerCmd = lm.group(1).trim();
+                if (!innerCmd.equalsIgnoreCase(prompt)) {
+                    return executeNaturalCommand(ctx, innerCmd);
+                }
+            }
+            java.util.regex.Matcher pm = java.util.regex.Pattern.compile("\\[\\[PC_CHAT:([^\\]]+)\\]\\]").matcher(reply);
+            if (pm.find()) {
+                return VictorPcLinkClient.askPcVictor(ctx, pm.group(1).trim());
+            }
+            return reply;
         } catch (Exception e) {
-            return "Network/API error: " + e.getMessage();
+            return "AI Network/API error (" + provider + "): " + e.getMessage();
         }
+    }
+
+    private static String readHttpStream(java.io.InputStream is) throws Exception {
+        if (is == null) return "";
+        BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+        StringBuilder resp = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) {
+            resp.append(line);
+        }
+        return resp.toString();
     }
 }

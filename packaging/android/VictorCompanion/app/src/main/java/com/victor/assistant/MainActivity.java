@@ -5,6 +5,9 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.role.RoleManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -24,10 +27,13 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
+import android.widget.TextView;
 
 import org.json.JSONObject;
 
@@ -95,12 +101,12 @@ public class MainActivity extends Activity {
         root.addView(webView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Compact floating action pill bar for native Android mic, orb & system settings
+        // Compact floating action pill bar at TOP-END so bottom command dock stays 100% clear
         LinearLayout quickBar = new LinearLayout(this);
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
         quickBar.setGravity(Gravity.CENTER_VERTICAL);
-        quickBar.setPadding(12, 8, 12, 8);
-        quickBar.setBackgroundColor(Color.parseColor("#B006141E"));
+        quickBar.setPadding(8, 6, 8, 6);
+        quickBar.setBackgroundColor(Color.parseColor("#B804121C"));
 
         Button micBtn = makeQuickBtn("MIC", "#10B981");
         micBtn.setOnClickListener(v -> startVoiceCapture());
@@ -110,14 +116,14 @@ public class MainActivity extends Activity {
         orbBtn.setOnClickListener(v -> toggleFloatingOrb());
         quickBar.addView(orbBtn);
 
-        Button setupBtn = makeQuickBtn("SYSTEM / KEYS", "#164E63");
+        Button setupBtn = makeQuickBtn("SETUP", "#164E63");
         setupBtn.setOnClickListener(v -> showAndroidControlSheet());
         quickBar.addView(setupBtn);
 
         FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        barLp.gravity = Gravity.BOTTOM | Gravity.START;
-        barLp.setMargins(20, 20, 20, 20);
+        barLp.gravity = Gravity.TOP | Gravity.END;
+        barLp.setMargins(12, 12, 12, 12);
         root.addView(quickBar, barLp);
 
         setContentView(root);
@@ -153,7 +159,9 @@ public class MainActivity extends Activity {
         JSONObject state = new JSONObject();
         try {
             JSONObject tel = VictorAssistantCore.getTelemetry(this);
-            state.put("provider", VictorPcLinkClient.isPaired(this) ? "pc-linked" : "android");
+            SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
+            String aiProv = prefs.getString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini").toLowerCase(Locale.ROOT);
+            state.put("provider", VictorPcLinkClient.isPaired(this) ? ("pc+" + aiProv) : aiProv);
             state.put("status", status);
             state.put("subtitle", subtitle);
             state.put("muted", muted);
@@ -340,45 +348,128 @@ public class MainActivity extends Activity {
 
     private void showAndroidControlSheet() {
         String[] options = new String[]{
+                "Configure AI Provider (Gemini / OpenRouter / Groq / OpenAI / Ollama LAN)",
                 "Pair with PC VICTOR (6-Digit Security Code)",
+                "Run Network Port / HTTP Security Scan",
+                "Open Neural Architecture 3D Viewer",
                 "Sync & Read PC Data Exchange Inbox",
+                "Run Android Security Posture Audit",
+                "Audit Installed User vs System Apps",
                 "Set VICTOR as Default Digital Assistant",
                 "Enable System UI Automation (Accessibility)",
                 "Enable Notification Hub Listener",
-                "Grant Phone / Contacts / Mic / Camera Permissions",
-                "Configure Gemini API Key (Standalone AI)",
-                "Run Android Security Posture Audit"
+                "Grant Phone / Contacts / Mic / Camera Permissions"
         };
         new AlertDialog.Builder(this)
-                .setTitle("VICTOR System & PC Link Setup")
+                .setTitle("VICTOR Full Control & AI Setup")
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
                         case 0:
-                            showPairPcDialog();
+                            showAiProviderDialog();
                             break;
                         case 1:
-                            runAssistantCommand("pc inbox");
+                            showPairPcDialog();
                             break;
                         case 2:
-                            requestAssistantRole();
+                            showNetworkScanDialog();
                             break;
                         case 3:
-                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                            if (webView != null) {
+                                webView.loadUrl("http://127.0.0.1:" + VictorLocalWebServer.PORT + "/memory_city.html");
+                            }
                             break;
                         case 4:
-                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                            runAssistantCommand("pc inbox");
                             break;
                         case 5:
-                            requestAllRuntimePermissions();
+                            runAssistantCommand("security report");
                             break;
                         case 6:
-                            promptPreference("Set Gemini API Key", "AIza...", VictorAssistantCore.KEY_GEMINI_API_KEY, true);
+                            runAssistantCommand("audit apps");
                             break;
                         case 7:
-                            runAssistantCommand("security report");
+                            requestAssistantRole();
+                            break;
+                        case 8:
+                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                            break;
+                        case 9:
+                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                            break;
+                        case 10:
+                            requestAllRuntimePermissions();
                             break;
                     }
                 })
+                .show();
+    }
+
+    private void showAiProviderDialog() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(36, 20, 36, 10);
+
+        SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
+        String[] providers = new String[]{"gemini", "openrouter", "groq", "openai", "ollama", "custom"};
+        Spinner provSpinner = new Spinner(this);
+        provSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, providers));
+        String curProv = prefs.getString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini");
+        for (int i = 0; i < providers.length; i++) {
+            if (providers[i].equalsIgnoreCase(curProv)) {
+                provSpinner.setSelection(i);
+                break;
+            }
+        }
+        TextView lbl = new TextView(this);
+        lbl.setText("Active AI Engine:");
+        layout.addView(lbl);
+        layout.addView(provSpinner);
+
+        EditText modelInp = new EditText(this);
+        modelInp.setHint("Model (e.g. gemini-2.5-flash, openrouter/free, llama3.2)");
+        modelInp.setText(prefs.getString(VictorAssistantCore.KEY_AI_MODEL, ""));
+        layout.addView(modelInp);
+
+        EditText epInp = new EditText(this);
+        epInp.setHint("Endpoint URL (optional; e.g. http://192.168.1.10:11434)");
+        epInp.setText(prefs.getString(VictorAssistantCore.KEY_AI_ENDPOINT, ""));
+        layout.addView(epInp);
+
+        EditText keyInp = new EditText(this);
+        keyInp.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyInp.setHint("API Key (optional for local/LAN Ollama)");
+        String existingKey = prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, "");
+        if (existingKey.isEmpty()) existingKey = prefs.getString(VictorAssistantCore.KEY_GEMINI_API_KEY, "");
+        keyInp.setText(existingKey);
+        layout.addView(keyInp);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Configure Standalone AI Provider")
+                .setView(layout)
+                .setPositiveButton("Save Engine", (d, w) -> {
+                    String sel = String.valueOf(provSpinner.getSelectedItem());
+                    prefs.edit()
+                            .putString(VictorAssistantCore.KEY_AI_PROVIDER, sel)
+                            .putString(VictorAssistantCore.KEY_AI_MODEL, modelInp.getText().toString().trim())
+                            .putString(VictorAssistantCore.KEY_AI_ENDPOINT, epInp.getText().toString().trim())
+                            .putString(VictorAssistantCore.KEY_AI_API_KEY, keyInp.getText().toString().trim())
+                            .apply();
+                    subtitle = "AI Provider updated: " + sel.toUpperCase(Locale.ROOT);
+                    pushStateToHud();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showNetworkScanDialog() {
+        EditText inp = new EditText(this);
+        inp.setHint("Host/IP or https://target (e.g. 127.0.0.1)");
+        inp.setText("127.0.0.1");
+        new AlertDialog.Builder(this)
+                .setTitle("Run Real TCP / HTTP Security Scan")
+                .setView(inp)
+                .setPositiveButton("Scan Now", (d, w) -> runAssistantCommand("scan " + inp.getText().toString().trim()))
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 
@@ -498,6 +589,10 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (webView != null && webView.getUrl() != null && webView.getUrl().contains("memory_city.html")) {
+            webView.loadUrl("http://127.0.0.1:" + VictorLocalWebServer.PORT + "/index.html");
+            return;
+        }
         moveTaskToBack(true);
     }
 
@@ -564,6 +659,24 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void calibrateMicrophone() {
             uiHandler.post(() -> startVoiceCapture());
+        }
+
+        @JavascriptInterface
+        public void writeClipboard(String text) {
+            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null) {
+                cb.setPrimaryClip(ClipData.newPlainText("VICTOR", text == null ? "" : text));
+            }
+        }
+
+        @JavascriptInterface
+        public String readClipboard() {
+            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null && cb.hasPrimaryClip() && cb.getPrimaryClip() != null && cb.getPrimaryClip().getItemCount() > 0) {
+                CharSequence c = cb.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this);
+                return c != null ? c.toString() : "";
+            }
+            return "";
         }
     }
 }

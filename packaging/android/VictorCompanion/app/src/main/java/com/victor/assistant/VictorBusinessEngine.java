@@ -14,7 +14,10 @@ public final class VictorBusinessEngine {
     public static String scoutOpportunities(Context ctx) {
         VictorVaultDb db = new VictorVaultDb(ctx);
         List<String> leads = db.listLeads();
-        StringBuilder sb = new StringBuilder("Autonomous Business Pipeline (" + leads.size() + " active):\n");
+        if (leads.isEmpty()) {
+            return "Business Pipeline (0 entries recorded). Add a real entry with: add lead <client>: <scope>: <amount_usd>";
+        }
+        StringBuilder sb = new StringBuilder("Autonomous Business Pipeline (" + leads.size() + " recorded):\n");
         for (String l : leads) {
             sb.append("• ").append(l).append("\n");
         }

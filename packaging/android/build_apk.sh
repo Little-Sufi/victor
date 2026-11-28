@@ -66,12 +66,21 @@ for folder, px in sizes.items():
 PYEOF
 
 rm -rf "$RES_DIR/drawable/victor_icon.png"
-mkdir -p "$ASSETS_WEB"
+mkdir -p "$ASSETS_WEB" "$ASSETS_WEB/assets" "$ASSETS_WEB/skills"
 for f in orb.js cockpit.css app.js gestures.js LICENSE.ultron-orb.txt; do
   if [ -f "$WEB_DIST/$f" ]; then
     cp "$WEB_DIST/$f" "$ASSETS_WEB/$f"
   fi
 done
+if [ -f "$REPO_ROOT/docs/index.html" ]; then
+  cp "$REPO_ROOT/docs/index.html" "$ASSETS_WEB/memory_city.html"
+fi
+if [ -d "$REPO_ROOT/docs/assets" ]; then
+  cp -r "$REPO_ROOT/docs/assets/." "$ASSETS_WEB/assets/"
+fi
+if [ -d "$REPO_ROOT/skills" ]; then
+  find "$REPO_ROOT/skills" -maxdepth 1 -type f \( -name "*.md" -o -name "*.py" \) -exec cp {} "$ASSETS_WEB/skills/" \;
+fi
 if [ -f "$ICON_SRC" ]; then
   cp "$ICON_SRC" "$ASSETS_WEB/victor_icon.png"
 fi

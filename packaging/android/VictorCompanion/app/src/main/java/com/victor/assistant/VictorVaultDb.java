@@ -14,7 +14,7 @@ import java.util.List;
  */
 public class VictorVaultDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "victor_vault.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
 
     public VictorVaultDb(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
@@ -24,27 +24,24 @@ public class VictorVaultDb extends SQLiteOpenHelper {
     public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, title TEXT, content TEXT, tags TEXT, created_at INTEGER)");
         db.execSQL("CREATE TABLE IF NOT EXISTS leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client TEXT, scope TEXT, amount_usd REAL, status TEXT, created_at INTEGER)");
-        // Seed initial pipeline ledger entries once
-        long now = System.currentTimeMillis();
-        ContentValues v1 = new ContentValues();
-        v1.put("client", "Apex Digital Marketing");
-        v1.put("scope", "Enterprise AI Automation & Mobile Mesh");
-        v1.put("amount_usd", 4250.0);
-        v1.put("status", "proposal_ready");
-        v1.put("created_at", now);
-        db.insert("leads", null, v1);
-
-        ContentValues v2 = new ContentValues();
-        v2.put("client", "Horizon Tech Labs");
-        v2.put("scope", "Multi-MCP Orchestration Pipeline");
-        v2.put("amount_usd", 2800.0);
-        v2.put("status", "active");
-        v2.put("created_at", now);
-        db.insert("leads", null, v2);
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 2) {
+            db.execSQL("DELETE FROM leads WHERE client IN ('Apex Digital Marketing', 'Horizon Tech Labs')");
+        }
+    }
+
+    public long addLead(String client, String scope, double amountUsd, String status) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("client", client == null ? "" : client.trim());
+        cv.put("scope", scope == null ? "" : scope.trim());
+        cv.put("amount_usd", Math.max(0.0, amountUsd));
+        cv.put("status", status == null || status.trim().isEmpty() ? "active" : status.trim());
+        cv.put("created_at", System.currentTimeMillis());
+        return db.insert("leads", null, cv);
     }
 
     public long saveItem(String kind, String title, String content, String tags) {

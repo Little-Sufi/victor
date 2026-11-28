@@ -397,18 +397,66 @@ body.compact .screen-overlay, body.compact #action-feedback, body.compact #error
 #victor-context-menu button:hover { background: #163a49; }
 #webgl-error { display: none; position: fixed; z-index: 25; top: 45%; left: 50%; width: 240px; padding: 12px; transform: translate(-50%, -50%); border: 1px solid #9c6255; border-radius: 6px; background: #251410; color: #f3b5a8; text-align: center; }
 @media (max-width: 1100px) { :root { --pad: 12px; --gap: 10px; --left: 190px; --right: 208px; --rail: 74px; --dock: 158px; } .rail-readouts { gap: 20px; } .deck-body { gap: 16px; padding: 12px; } #telemetry-body { gap: 12px; padding: 12px; } .orb-button { font-size: 9px; padding: 7px; } .panel-heading { font-size: 8px; padding: 0 12px; } .window-hint { font-size: 7px; } }
-/* STRICT ENFORCEMENT: Never show cockpit controls, panels, or rails in small/compact viewports */
+/* STRICT ENFORCEMENT: Never show desktop cockpit panels in compact/small viewports unless mobile HUD */
 @media (max-width: 900px), (max-height: 600px) {
-  #cockpit-shell,
-  #top-rail,
-  #command-dock,
-  #telemetry-panel,
-  #features-panel,
-  .deck-body,
-  .rail-readouts,
-  .screen-overlay,
-  #action-feedback {
+  body:not(.mobile-hud) #cockpit-shell,
+  body:not(.mobile-hud) #top-rail,
+  body:not(.mobile-hud) #command-dock,
+  body:not(.mobile-hud) #telemetry-panel,
+  body:not(.mobile-hud) #expanded-controls,
+  body:not(.mobile-hud) .deck-body,
+  body:not(.mobile-hud) .rail-readouts,
+  body:not(.mobile-hud) .screen-overlay,
+  body:not(.mobile-hud) #action-feedback {
     display: none !important;
   }
 }
+
+/* ANDROID & MOBILE RESPONSIVE SINGLE-INTERVAL COCKPIT */
+body.mobile-hud.expanded #cockpit-shell {
+  grid-template-columns: 1fr;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: "rail" "core" "dock";
+  gap: 8px;
+  padding: 8px;
+}
+body.mobile-hud #telemetry-panel,
+body.mobile-hud #expanded-controls,
+body.mobile-hud .rail-readouts,
+body.mobile-hud .window-hint,
+body.mobile-hud .stage-label,
+body.mobile-hud #orb-diagnostics,
+body.mobile-hud .hud-telemetry-strip,
+body.mobile-hud #presentation-status,
+body.mobile-hud #activity-timeline {
+  display: none !important;
+}
+body.mobile-hud #top-rail {
+  padding: 10px 12px;
+  gap: 8px;
+  min-height: 54px;
+}
+body.mobile-hud #identity strong { font-size: 18px; letter-spacing: .16em; }
+body.mobile-hud .eyebrow { font-size: 7px; margin-bottom: 2px; }
+body.mobile-hud .rail-end { display: none; }
+body.mobile-hud #wordmark { top: 4px; font-size: 11px; letter-spacing: .28em; }
+body.mobile-hud #orb-state-label { margin-top: 2px; font-size: 7px; }
+body.mobile-hud .chat-interval-shell {
+  top: 34px;
+  bottom: 2px;
+  left: 0;
+  right: 0;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(2, 18, 25, 0.34) 0%, rgba(2, 12, 18, 0.62) 100%);
+}
+body.mobile-hud .chat-interval-topbar { padding: 8px 10px; gap: 6px; }
+body.mobile-hud #victor-chat-stream { padding: 10px 12px 14px; gap: 10px; }
+body.mobile-hud .vc-msg { padding: 11px 12px; border-radius: 12px; }
+body.mobile-hud .vc-msg.user { max-width: 90%; }
+body.mobile-hud #command-dock {
+  grid-template-columns: 1fr;
+  padding: 8px 10px;
+  gap: 6px;
+}
+body.mobile-hud #command-input { height: 42px; font-size: 14px; }
 @media (prefers-reduced-motion: reduce) { .radar-wave { animation: none; display: none; } .screen-overlay.grain { display: none; } *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; } }

@@ -100,8 +100,10 @@ function updateLevel(kind, value) {
 
 function applyState(next = {}) {
   Object.assign(state, next);
+  const isMobileHud = Boolean(window.VictorAndroid) || /Android|Mobile/i.test(navigator.userAgent);
+  document.body.classList.toggle("mobile-hud", isMobileHud);
   const isLargeViewport = window.innerWidth >= 800 && window.innerHeight >= 550;
-  const expanded = ["expanded", "maximized", "windowed"].includes(state.window_mode) && isLargeViewport;
+  const expanded = ["expanded", "maximized", "windowed"].includes(state.window_mode) && (isLargeViewport || isMobileHud);
   document.body.classList.toggle("compact", !expanded);
   document.body.classList.toggle("expanded", expanded);
   document.body.dataset.windowMode = state.window_mode;
@@ -499,11 +501,18 @@ function vcStripMarkdown(text) {
 
 async function vcCopyText(rawText, label) {
   try {
-    await navigator.clipboard.writeText(rawText);
-    showAction(label || "Copied to clipboard");
-  } catch (_) {
-    showAction("Clipboard unavailable", "error");
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(rawText);
+      showAction(label || "Copied to clipboard");
+      return;
+    }
+  } catch (_) {}
+  if (window.VictorAndroid?.writeClipboard) {
+    window.VictorAndroid.writeClipboard(String(rawText || ""));
+    showAction(label || "Copied to Android clipboard");
+    return;
   }
+  showAction("Clipboard unavailable", "error");
 }
 
 async function vcCopyRich(rawText, htmlNode) {
@@ -655,7 +664,7 @@ function appendVictorChatEntry(entry) {
   if (!text) return;
 
   // Skip short transient status strings so the single chat interval stays clean
-  const transient = /^(initializing|listening|thinking|processing|ready when you are\.?)$/i;
+  const transient = /^(initializing|listening|thinking|processing|ready when you are\.?|executing:\s.*)$/i;
   if (role === "assistant" && transient.test(text)) return;
 
   const key = `${role}|${text}`;
@@ -733,12 +742,22 @@ window.addEventListener("resize", () => applyState());
 // Unified Chat Toolbar & Advanced Copy/Paste Wiring
 $("paste-cmd-btn")?.addEventListener("click", async () => {
   try {
-    const txt = await navigator.clipboard.readText();
+    let txt = "";
+    if (navigator.clipboard?.readText) {
+      txt = await navigator.clipboard.readText();
+    } else if (window.VictorAndroid?.readClipboard) {
+      txt = window.VictorAndroid.readClipboard() || "";
+    }
     const inp = $("command-input");
-    if (inp && txt) { inp.value = (inp.value ? inp.value + " " : "") + txt; inp.focus(); showAction("Pasted from clipboard"); }
+    if (inp && txt) { inp.value = (inp.value ? inp.value + " " : "") + txt; inp.focus(); showAction("Pasted from clipboard"); return; }
   } catch (_) {
-    showAction("Clipboard paste blocked — press Ctrl+V", "error");
+    if (window.VictorAndroid?.readClipboard) {
+      const txt = window.VictorAndroid.readClipboard() || "";
+      const inp = $("command-input");
+      if (inp && txt) { inp.value = (inp.value ? inp.value + " " : "") + txt; inp.focus(); showAction("Pasted from Android clipboard"); return; }
+    }
   }
+  showAction("Clipboard paste empty or blocked", "error");
 });
 $("copy-latest-btn")?.addEventListener("click", () => {
   const last = [...chatEntries].reverse().find(c => c.role === "assistant");
