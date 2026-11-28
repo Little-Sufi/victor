@@ -1,17 +1,6 @@
+"""Compatibility alias for VictorConfigManager in core.app_config."""
 from __future__ import annotations
-import
-json
-import
-os
-import
-re
-import
-logging
-from
-typing
-import
-Any
-Dict
-List
-Optional
-Tuple
+
+from core.app_config import VictorConfigManager as ConfigManager
+
+__all__ = ["ConfigManager"]
