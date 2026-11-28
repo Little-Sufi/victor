@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" fill="none">
+  <rect x="2" y="2" width="956" height="216" rx="20" fill="#070a12" stroke="#1e293b" stroke-width="2"/>
+  <g transform="translate(52,46)">
+    <rect x="6" y="6" width="116" height="116" rx="28" fill="#090d16" stroke="#a855f7" stroke-width="3.5"/>
+    <polygon points="64,20 100,40 100,88 64,108 28,88 28,40" fill="#0f172a" stroke="#06b6d4" stroke-width="3"/>
+    <circle cx="64" cy="64" r="16" stroke="#a855f7" stroke-width="3.5"/>
+    <circle cx="64" cy="64" r="5.5" fill="#06b6d4"/>
+  </g>
+  <text x="214" y="100" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="40" font-weight="800">VICTOR AI Operator</text>
+  <text x="216" y="135" fill="#a855f7" font-family="ui-monospace, monospace" font-size="15" font-weight="600">MULTI-TIER AI  |  STREAMING AUDIO/VISION &amp; HOST AUTOMATION</text>
+  <g transform="translate(216,154)"><rect x="0" y="0" width="184" height="26" rx="6" fill="#0f172a" stroke="#a855f7"/><text x="12" y="17" fill="#e2e8f0" font-family="ui-monospace, monospace" font-size="11" font-weight="600">GEMINI LIVE + OLLAMA</text><rect x="196" y="0" width="128" height="26" rx="6" fill="#0f172a" stroke="#a855f7"/><text x="208" y="17" fill="#e2e8f0" font-family="ui-monospace, monospace" font-size="11" font-weight="600">WEBSOCKET IPC</text><rect x="336" y="0" width="144" height="26" rx="6" fill="#0f172a" stroke="#a855f7"/><text x="348" y="17" fill="#e2e8f0" font-family="ui-monospace, monospace" font-size="11" font-weight="600">HOST AUTOMATION</text></g>
+</svg>

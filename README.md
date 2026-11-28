@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/victor-banner.svg" alt="VICTOR AI Operator" width="100%" /></p>
+
 # VICTOR — Virtual Intelligence Created To Outsmart Reality
 
 **Created by [Little-Sufi](https://github.com/Little-Sufi)**

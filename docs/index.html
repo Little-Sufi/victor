@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VICTOR — Autonomous AI Operator Portal</title>
+  <link rel="icon" href="assets/victor-logo.svg" type="image/svg+xml" />
+  <style>
+:root { --bg:#060911; --card:#0d1424; --border:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --accent:#22d3ee; --accent2:#10b981; }
+* { box-sizing:border-box; margin:0; padding:0; }
+body { font-family:Inter,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
+.wrap { max-width:1100px; margin:0 auto; padding:28px 20px 64px; }
+nav { display:flex; justify-content:space-between; align-items:center; padding:14px 0 28px; border-bottom:1px solid var(--border); flex-wrap:wrap; gap:12px; }
+.brand { display:flex; align-items:center; gap:12px; font-weight:800; font-size:1.15rem; color:#f8fafc; text-decoration:none; }
+.brand img { width:36px; height:36px; border-radius:8px; }
+.links { display:flex; gap:14px; flex-wrap:wrap; }
+.links a { color:var(--muted); text-decoration:none; font-size:.92rem; font-weight:500; }
+.links a:hover { color:var(--accent); }
+.hero { padding:42px 0 32px; }
+.pill { display:inline-block; padding:4px 12px; border-radius:999px; font-size:.78rem; font-weight:700; letter-spacing:.04em; background:#083344; color:#67e8f9; border:1px solid #0e7490; margin-bottom:14px; }
+h1 { font-size:clamp(2rem,4vw,2.9rem); line-height:1.15; margin-bottom:14px; color:#f8fafc; }
+.lead { color:var(--muted); max-width:760px; font-size:1.05rem; margin-bottom:24px; }
+.cta { display:flex; gap:12px; flex-wrap:wrap; }
+.btn { display:inline-flex; align-items:center; gap:8px; padding:10px 18px; border-radius:10px; font-weight:600; text-decoration:none; font-size:.94rem; border:1px solid var(--border); color:var(--text); background:var(--card); cursor:pointer; }
+.btn.primary { background:linear-gradient(135deg,#06b6d4,#10b981); color:#041019; border:none; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; margin:28px 0; }
+.card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:20px; }
+.card h3 { font-size:1.05rem; margin-bottom:8px; color:#f8fafc; }
+.card p, .card li { color:var(--muted); font-size:.92rem; }
+code, pre { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:#03060c; border:1px solid var(--border); border-radius:8px; }
+pre { padding:14px; overflow-x:auto; font-size:.86rem; color:#cbd5e1; margin-top:12px; }
+input, select { background:#03060c; color:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:9px 12px; font-size:.92rem; }
+footer { margin-top:48px; padding-top:20px; border-top:1px solid var(--border); color:var(--muted); font-size:.85rem; display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="https://little-sufi.github.io/"><img src="assets/victor-logo.svg" alt="VICTOR — Autonomous AI Operator Portal" /><span>VICTOR</span></a>
+      <div class="links">
+        <a href="https://little-sufi.github.io/">Portfolio Hub</a>
+        <a href="https://github.com/Little-Sufi/victor">GitHub Repo</a>
+        <a href="https://www.linkedin.com/in/amarsufiyankc">LinkedIn</a>
+      </div>
+    </nav>
+    
+    <section class="hero">
+      <span class="pill">NODE.JS + PYTHON · MULTI-TIER AI + HOST AUTOMATION</span>
+      <h1>VICTOR AI Host Operator</h1>
+      <p class="lead">Multi-tier autonomous desktop assistant combining Gemini Live bidirectional audio/vision, OpenAI fallback, and offline local Ollama execution with WebSocket IPC and OS automation.</p>
+      <div class="cta"><a class="btn primary" href="https://github.com/Little-Sufi/victor">View Repository</a></div>
+    </section>
+    <div class="grid">
+      <div class="card"><h3>3-Tier Zero-Collision Routing</h3><p>Tier 1 Google Gemini Live API, Tier 2 OpenAI ChatGPT, Tier 3 Local Ollama (`deepseek-r1` / `qwen2.5-coder`).</p></div>
+      <div class="card"><h3>Real-Time Audio &amp; Vision</h3><p>24kHz PCM audio DSP pipeline alongside screen/webcam context via OpenCV and Playwright.</p></div>
+      <div class="card"><h3>WebSocket IPC &amp; PySide6 UI</h3><p>Node.js WebSocket bridge (`ws://127.0.0.1:8765`) paired with interactive PySide6 desktop orb interface.</p></div>
+    </div>
+    
+    <footer>
+      <span>Maintained by Amar Sufiyan KC (@Little-Sufi)</span>
+      <span>Hosted via GitHub Pages</span>
+    </footer>
+  </div>
+</body>
+</html>
