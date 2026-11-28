@@ -412,6 +412,21 @@ class ServiceTools:
         """Export VICTOR's memory vault as 3D Neural City spatial nodes and semantic edges."""
         return json.dumps(self.runtime.memory.export_3d_graph(limit=limit), indent=2)
 
+    def local_discover_endpoints(self) -> str:
+        """Probe active offline LLM endpoints (Ollama, LM Studio, vLLM/LiteRT-LM) dynamically."""
+        from .local_workflow_engine import LocalAutonomousEngine
+        return json.dumps(LocalAutonomousEngine().discover_local_endpoints(), indent=2)
+
+    def local_batch_analyze(self, directory: str) -> str:
+        """Inspect code and text files across a folder locally, reporting line counts and syntax health."""
+        from .local_workflow_engine import LocalAutonomousEngine
+        return json.dumps(LocalAutonomousEngine().batch_analyze_directory(directory), indent=2)
+
+    def local_verify_artifact(self, title: str, command: str, cwd: str = "") -> str:
+        """Execute a verification command, capture stdout/stderr, and save an immutable verification artifact."""
+        from .local_workflow_engine import LocalAutonomousEngine
+        return json.dumps(LocalAutonomousEngine().verify_and_record_artifact(title, command, cwd=cwd or None), indent=2)
+
 
 class ToolRuntime:
     """Build and execute a shared tool set for API endpoints and tests."""
@@ -501,6 +516,7 @@ class ToolRuntime:
             "cyber_run_security_tool", "cyber_generate_vapt_report",
             "forge_create_skill", "forge_list_skills",
             "memory_index_vault", "memory_export_3d_graph",
+            "local_discover_endpoints", "local_batch_analyze", "local_verify_artifact",
         ):
             if name not in self.tools:
                 handler = getattr(self.services, name)

@@ -182,3 +182,21 @@ def test_kokoro_backend_guard_and_cross_platform_self_mod(monkeypatch):
 
     sm = SelfModificationEngine()
     assert sm.project_root.exists()
+
+
+def test_local_autonomous_batch_analyze_and_artifact(tmp_path: Path):
+    from core.local_workflow_engine import LocalAutonomousEngine
+
+    (tmp_path / "good.py").write_text("x = 1 + 2\n", encoding="utf-8")
+    (tmp_path / "bad.py").write_text("def broken(:\n", encoding="utf-8")
+
+    eng = LocalAutonomousEngine(project_root=tmp_path)
+    batch = eng.batch_analyze_directory(str(tmp_path))
+    assert batch["ok"] is True
+    assert batch["files_scanned"] == 2
+    assert batch["syntax_errors_count"] == 1
+    assert batch["syntax_errors"][0]["file"] == "bad.py"
+
+    art = eng.verify_and_record_artifact("Good Script Check", "python3 good.py", cwd=str(tmp_path))
+    assert art["passed"] is True
+    assert Path(art["artifact_path"]).is_file()

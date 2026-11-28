@@ -1,6 +1,6 @@
 """Autonomous Revenue & Business Task Automation Engine for VICTOR.
 
-Inspired by Azaris.ai digital employee capabilities:
+Core automated workflows:
 1. build_viral_short_pipeline: vertical 9:16 cropping, animated subtitles, sfx/music mixing.
 2. optimize_ad_spend: Meta Marketing API / Google Ads 7-day ROAS/CPA budget reallocation.
 3. recover_overdue_revenue: Stripe / QuickBooks invoice chasing with tailored email drafting.

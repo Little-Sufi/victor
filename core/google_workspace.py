@@ -91,8 +91,8 @@ class GoogleWorkspaceEngine:
             },
             "setup_guide": (
                 "To enable 100% live Google API calls: Place your Google Cloud OAuth Client ID or Service Account "
-                "JSON in ~/.config/victor/google_credentials.json, or configure COMPOSIO_API_KEY. "
-                "In Antigravity, you can also enable the official Google Drive and Gmail plugins directly from the Marketplace."
+                "JSON in ~/.config/victor/google_credentials.json, or configure COMPOSIO_API_KEY "
+                "directly in VICTOR's environment."
             ),
         }
 

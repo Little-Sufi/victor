@@ -180,7 +180,7 @@ High-precision vocal mimicry engineered with dedicated acoustic textures and per
 ### 🧬 4. Custom Composite Persona Synthesis & Unlimited Mimicry
 - **Dynamic Persona Synthesis (`create_custom_voice_persona`)**: Blend any characters, historical figures, or styles into a unique composite voice on the fly.
 - **On-Demand Package Installation (`install_system_package`)**: Seamlessly installs Python (`pip`) and Node.js (`npm`) packages on demand with zero restrictions.
-- **Antigravity Live Bridge (`share_to_antigravity`)**: Direct IPC bridge allowing VICTOR to transmit telemetry, research findings, and messages to your AI pair programmer.
+- **Local Autonomous Co-Evolution & IPC Bridge**: Direct JSON IPC bridge allowing VICTOR to transmit telemetry, verification artifacts, research findings, and batch analysis results across local workflows.
 - **Voice Persistence**: Preferences automatically save to `config/victor_settings.json` and persist across restarts.
 
 ### 📖 5. Cinematic Storytelling & Tabletop Adventures
