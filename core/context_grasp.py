@@ -79,12 +79,13 @@ def parse_user_intent(command_text: str) -> dict[str, Any]:
             "seconds": secs,
         }
 
-    # 2. Negation / exclusion detection for tabs or windows
+    # 2. Negation / exclusion detection ONLY when close/tab/window closure is present
+    has_close_context = bool(re.search(r"\b(close|shut|tabs?|windows?)\b", lower))
     excl_match = re.search(
-        r"(?:except|but\s+keep|keep|don't\s+close|do\s+not\s+close|not)\s+['\"]?([^'\"]+)['\"]?",
+        r"(?:except|but\s+keep|don't\s+close|do\s+not\s+close|(?:close|shut).{0,30}?\bkeep)\s+['\"]?([^'\"]+)['\"]?",
         text,
         re.IGNORECASE,
-    )
+    ) if has_close_context else None
     exclude_target = excl_match.group(1).strip() if excl_match else ""
     if exclude_target:
         # Clean trailing words like "tab" or "window" for substring matching

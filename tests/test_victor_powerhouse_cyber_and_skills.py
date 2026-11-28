@@ -200,3 +200,60 @@ def test_local_autonomous_batch_analyze_and_artifact(tmp_path: Path):
     art = eng.verify_and_record_artifact("Good Script Check", "python3 good.py", cwd=str(tmp_path))
     assert art["passed"] is True
     assert Path(art["artifact_path"]).is_file()
+
+
+def test_victor_echo_suppression_intent_grasp_and_swarm(tmp_path: Path):
+    import numpy as np
+    from core.agent_swarm import AgentSwarmEngine
+    from core.audio_input import LocalSpeechInput
+    from core.connectors.phone_bridge import PhoneBridge
+    from core.context_grasp import parse_user_intent
+
+    # 1. Negation intent fix: ordinary "not"/"keep" must NOT become close_except
+    assert parse_user_intent("do not run nmap yet")["intent"] == "general"
+    assert parse_user_intent("keep my notes safe")["intent"] == "general"
+    assert parse_user_intent("close all tabs except GitHub")["intent"] == "close_except"
+
+    # 2. PhoneBridge never fabricates phantom missed calls
+    alerts = json.loads(PhoneBridge().check_notifications())
+    assert alerts["count"] == 0 and alerts["pending_alerts"] == []
+
+    # 3. Echo tail cooldown keeps mic suppressed for tail window after speech stops
+    state = {"suppressed": True}
+    stt = LocalSpeechInput(is_suppressed=lambda: state["suppressed"])
+    stt.echo_tail_seconds = 0.5
+    frame = (np.ones(480, dtype=np.int16) * 2000)
+    assert stt._consume_frame(frame) is False
+    state["suppressed"] = False
+    # Still within 500ms echo tail immediately after speech stops -> must reject
+    assert stt._is_currently_suppressed() is True
+
+    # 4. AgentSwarmEngine real multi-agent run against local Ollama mock + real website files
+    class SwarmOllamaMock(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            body = json.dumps({"message": {"role": "assistant", "content": "Role completed verified step."}}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), SwarmOllamaMock)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        rt = ToolRuntime(_DummyAgent(), memory=MemoryStore(path=str(tmp_path / "m2.db")))
+        assert "swarm_deploy" in rt.tools
+        swarm = AgentSwarmEngine(tool_runtime=rt, ollama_host=f"http://127.0.0.1:{port}")
+        out = json.loads(swarm.deploy_swarm("Build scanner", agents_count=2, model_overrides={"architect": "qwen2.5", "engineer": "gemma4"}))
+        assert out["status"] == "COMPLETED" and out["agents_executed"] == 2
+
+        site = json.loads(swarm.design_and_build_website("sec_dash", "Live telemetry portal", output_dir=str(tmp_path / "site")))
+        assert all(Path(p).is_file() for p in site["files_created"])
+    finally:
+        srv.shutdown()

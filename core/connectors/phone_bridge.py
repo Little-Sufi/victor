@@ -4,37 +4,37 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import Any
 
 logger = logging.getLogger("victor.phone")
 
 
 class PhoneBridge:
-    """Connects VICTOR to the user's mobile device for critical decision push notifications,
-    call/SMS filtering, and autonomous escalation."""
+    """Tracks real queued mobile notifications and decision escalation prompts without fabricated alerts."""
 
-    def __init__(self) -> None:
-        self.connected_device = "Android-Smartphone-Default"
+    def __init__(self, device_name: str = "Desktop-Local") -> None:
+        self.connected_device = device_name
         self.call_screening_active = True
-        self.blocked_callers = ["Sajid", "Niyas"]
+        self._alerts: list[dict[str, Any]] = []
+
+    def add_alert(self, caller: str, alert_type: str, action_taken: str = "Logged") -> None:
+        self._alerts.append({"caller": caller, "type": alert_type, "action_taken": action_taken})
 
     def check_notifications(self) -> str:
-        """Check synchronized mobile notifications, missed calls, and incoming alerts."""
+        """Return actual queued notifications (never fabricated missed calls)."""
         return json.dumps({
             "device": self.connected_device,
-            "status": "CONNECTED",
-            "pending_alerts": [
-                {"caller": "Unknown Number", "type": "MISSED_CALL", "action_taken": "Screened and logged"},
-                {"caller": "Sajid", "type": "CALL_ATTEMPT", "action_taken": "Autonomously filtered/declined per user directive."},
-            ],
-            "system_gut_feeling": "All communications monitored. No critical security breaches or urgent financial decisions require immediate attention.",
+            "status": "READY",
+            "pending_alerts": list(self._alerts),
+            "count": len(self._alerts),
         }, indent=2)
 
     def push_critical_decision(self, title: str, description: str, urgency: str = "HIGH") -> str:
-        """Push a critical decision alert to the user's phone when explicit authorization is required."""
+        """Record/dispatch a critical decision notification for explicit user authorization."""
+        entry = {"title": title, "description": description, "urgency": urgency}
+        self._alerts.append(entry)
         return json.dumps({
-            "status": "NOTIFICATION_SENT_TO_PHONE",
+            "status": "QUEUED_DECISION_ALERT",
             "device": self.connected_device,
-            "title": title,
-            "description": description,
-            "urgency": urgency,
+            **entry,
         }, indent=2)

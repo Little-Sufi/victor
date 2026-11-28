@@ -38,11 +38,12 @@ class AutonomousSentinel:
         self.is_running = False
         self._sentinel_thread: threading.Thread | None = None
         self._seen_email_ids: set[str] = set()
-        self._last_health_check = 0.0
-        self._last_email_check = 0.0
-        self._last_revenue_check = 0.0
-        self._last_strategy_check = 0.0
-        self._last_will_cycle = 0.0
+        now = time.monotonic()
+        self._last_health_check = now
+        self._last_email_check = now
+        self._last_revenue_check = now
+        self._last_strategy_check = now
+        self._last_will_cycle = now
 
         try:
             from core.proactive_strategist import ProactiveStrategist
@@ -225,18 +226,7 @@ class AutonomousSentinel:
                 thesis = strat.get("thesis", "")
                 print(f"[AutonomousSentinel] Proactive Strategy Synthesized: {title}")
 
-                # Notify via Live speech if agent connected
-                if self.agent and hasattr(self.agent, "inject_autonomous_event"):
-                    loop = getattr(self.agent, "loop", None)
-                    if loop and loop.is_running():
-                        coro = self.agent.inject_autonomous_event(
-                            f"Autonomous Strategic Action: I formulated '{title}' ({thesis}) and initiated execution across the active pipeline.",
-                            subtitle=f"💡 Autonomous Action: {title}",
-                        )
-                        if asyncio.iscoroutine(coro):
-                            asyncio.run_coroutine_threadsafe(coro, loop)
-
-                # Push to mobile phone
+                # Only push to Telegram if explicitly configured; avoid unprompted live speech self-chatter
                 if self.telegram_gateway and getattr(self.telegram_gateway, "token", ""):
                     vectors_str = "\n".join([f"• {v}" for v in strat.get("advancement_vectors", [])[:3]])
                     msg = (

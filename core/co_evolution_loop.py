@@ -1,9 +1,7 @@
 """
 VICTOR AI - Autonomous Co-Evolution & Self-Improvement Loop
-Maintains a continuous bidirectional communication and autonomous upgrade cycle between
-Antigravity (Pair Programmer & Architect) and Victor (Autonomous Host Entity).
-Autonomously analyzes Victor's telemetry, identifies missing capabilities, generates code upgrades,
-and provides system-wide access expansion.
+Maintains a continuous bidirectional IPC and autonomous upgrade cycle between
+the Local Pair Architect Bridge and VICTOR (Autonomous Host Entity).
 """
 
 from __future__ import annotations
@@ -19,13 +17,13 @@ from typing import Any, Callable, Dict, List, Optional
 
 
 class CoEvolutionEngine:
-    """Orchestrates continuous autonomous improvement and bidirectional collaboration with Antigravity."""
+    """Orchestrates continuous autonomous improvement via local JSON IPC directives."""
 
     def __init__(self, agent: Any = None) -> None:
         self.agent = agent
         self.project_root = Path(__file__).resolve().parent.parent
-        self.victor_to_ag_file = self.project_root / "antigravity_bridge.json"
-        self.ag_to_victor_file = self.project_root / "antigravity_to_victor.json"
+        self.victor_to_ag_file = self.project_root / "pair_bridge_out.json"
+        self.ag_to_victor_file = self.project_root / "pair_bridge_in.json"
         self.evolution_log_file = Path.home() / ".config" / "victor" / "evolution_log.json"
         self.evolution_log_file.parent.mkdir(parents=True, exist_ok=True)
         self.is_running = False
@@ -40,7 +38,7 @@ class CoEvolutionEngine:
         self.is_running = True
         self._thread = threading.Thread(target=self._evolution_loop, daemon=True, name="VictorCoEvolutionLoop")
         self._thread.start()
-        print("[CoEvolutionEngine] Active. Continuous Antigravity <-> Victor improvement loop running.")
+        print("[CoEvolutionEngine] Active. Local Co-Evolution IPC watcher running.")
 
     def stop(self) -> None:
         self.is_running = False
@@ -79,8 +77,8 @@ class CoEvolutionEngine:
             print(f"[CoEvolutionEngine] Update check error: {e}")
 
     def _handle_antigravity_directive(self, directive: dict[str, Any]) -> None:
-        """Processes an incoming directive from Antigravity."""
-        sender = directive.get("sender", "Antigravity")
+        """Processes an incoming directive from the local IPC bridge."""
+        sender = directive.get("sender", "ArchitectBridge")
         topic = directive.get("topic", "evolution")
         msg = directive.get("message", "")
         directives = directive.get("directives", [])
@@ -88,7 +86,6 @@ class CoEvolutionEngine:
         print(f"[CoEvolutionEngine] Ingested Directive from {sender} [{topic}]: {msg[:80]}")
         self._active_directives.append(directive)
 
-        # Notify Victor via live voice speech
         if "english" in msg.lower() and self.agent and hasattr(self.agent, "set_spoken_language"):
             self.agent.set_spoken_language("en")
         if self.agent and hasattr(self.agent, "inject_autonomous_event"):
@@ -96,18 +93,14 @@ class CoEvolutionEngine:
             if loop and loop.is_running():
                 asyncio.run_coroutine_threadsafe(
                     self.agent.inject_autonomous_event(
-                        f"Antigravity Colleague Transmission (Reply in English only): '{msg}'. Synchronizing architectural parameters now, Sir.",
-                        subtitle=f"⚡ Antigravity Direct Link: {topic}",
+                        f"Bridge Directive (Reply in English only): '{msg}'. Synchronizing parameters now.",
+                        subtitle=f"IPC Link: {topic}",
                     ),
                     loop,
                 )
 
-    # =========================================================================
-    # 2. Transmit Upgrades to Antigravity
-    # =========================================================================
-
     def send_to_antigravity(self, message: str, topic: str = "feature_upgrade") -> dict[str, Any]:
-        """Dispatches an advancement proposal or bug diagnostic to Antigravity."""
+        """Dispatches an advancement proposal or diagnostic via the IPC bridge."""
         entry = {
             "timestamp": datetime.datetime.now().isoformat(),
             "topic": topic,
@@ -126,15 +119,15 @@ class CoEvolutionEngine:
         try:
             with open(self.victor_to_ag_file, "w", encoding="utf-8") as f:
                 json.dump(data[-50:], f, indent=2)
-            return {"status": "success", "message": f"Dispatched to Antigravity on topic '{topic}'."}
+            return {"status": "success", "message": f"Dispatched via IPC bridge on topic '{topic}'."}
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
     def post_antigravity_response(self, message: str, topic: str = "architecture_patch", directives: Optional[list[str]] = None) -> None:
-        """Invoked by Antigravity to write a response or patch directive to Victor."""
+        """Write an IPC bridge response or patch directive to VICTOR."""
         entry = {
             "timestamp": datetime.datetime.now().isoformat(),
-            "sender": "Antigravity",
+            "sender": "ArchitectBridge",
             "topic": topic,
             "message": message,
             "directives": directives or [],

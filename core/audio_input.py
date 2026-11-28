@@ -52,6 +52,12 @@ def _import_optional(name: str) -> Any | None:
         return None
 
 
+_PHANTOM_STT = {
+    "thank you", "thank you.", "thanks for watching", "thanks for watching.",
+    "subscribe", "mbc", "amara.org", "[blank_audio]", "blank_audio", "[music]", "you", "...",
+}
+
+
 class LocalSpeechInput:
     """16 kHz microphone capture with adaptive pre-roll/VAD boundaries.
 
@@ -168,6 +174,9 @@ class LocalSpeechInput:
         self._active = False
         self._generation = 0
         self._suppression_active = False
+        self._suppression_cooldown_until = 0.0
+        _env_tail = os.getenv("VICTOR_ECHO_TAIL_MS")
+        self.echo_tail_seconds = max(0.0, float(_env_tail) / 1000.0) if _env_tail is not None else 0.0
         self._noise_floor = NOISE_FLOOR_INITIAL
         self._overflow_events: deque[str] = deque(maxlen=8)
         self._preload_thread: threading.Thread | None = None
@@ -229,6 +238,8 @@ class LocalSpeechInput:
                 self._report_error(error)
                 raise error
             self._running = True
+            if os.getenv("VICTOR_ECHO_TAIL_MS") is None and self.echo_tail_seconds == 0.0:
+                self.echo_tail_seconds = 0.55
             self._stop_event.clear()
             self._generation += 1
             self._suppression_active = False
@@ -529,6 +540,8 @@ class LocalSpeechInput:
                 continue
             if compression_ratio is not None and float(compression_ratio) > self.compression_ratio_threshold:
                 continue
+            if text.lower().strip() in _PHANTOM_STT or len(text.strip()) <= 1:
+                continue
             accepted.append(text)
         return " ".join(accepted).strip()
 
@@ -586,15 +599,23 @@ class LocalSpeechInput:
             self._noise_floor = min(MAX_NOISE_FLOOR, max(MIN_NOISE_FLOOR, updated))
 
     def _is_currently_suppressed(self) -> bool:
+        now = time.monotonic()
         if self.is_suppressed is None:
-            return False
+            return now < self._suppression_cooldown_until
         try:
             suppressed = bool(self.is_suppressed())
             with self._state_lock:
-                if suppressed and not self._suppression_active:
-                    self._generation += 1
-                self._suppression_active = suppressed
-            return suppressed
+                if suppressed:
+                    self._suppression_cooldown_until = now + self.echo_tail_seconds
+                    if not self._suppression_active:
+                        self._generation += 1
+                    self._suppression_active = True
+                    return True
+                if now < self._suppression_cooldown_until:
+                    self._suppression_active = True
+                    return True
+                self._suppression_active = False
+            return False
         except Exception as exc:
             self._queue_callback_event("error", exc)
             return True

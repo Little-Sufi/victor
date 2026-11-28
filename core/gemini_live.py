@@ -422,11 +422,16 @@ class VictorLiveAgent:
         if not self.is_running or self.is_muted:
             return
 
-        # Watchdog: if is_speaking has been True for more than 1.5s after the last
-        # output activity, automatically unlatch it so the microphone can never be trapped.
-        if self.is_speaking and time.monotonic() - getattr(self, "_last_output_activity", 0.0) > 1.5:
+        # Watchdog: only unlatch if stream truly stalled while no writes are in flight
+        # and no model turn is actively streaming, then keep the acoustic tail closed.
+        if (
+            self.is_speaking
+            and not getattr(self, "_model_turn_active", False)
+            and getattr(self, "_writes_in_flight", 0) == 0
+            and (time.monotonic() - getattr(self, "_last_output_activity", 0.0) > 6.0)
+        ):
             self.is_speaking = False
-            self._model_turn_active = False
+            self._audio_suppression_until = time.monotonic() + self._echo_tail_seconds
 
         # Echo prevention safeguard: the microphone is closed while VICTOR speaks
         # and for the short acoustic tail after the last written chunk.

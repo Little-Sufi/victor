@@ -427,6 +427,15 @@ class ServiceTools:
         from .local_workflow_engine import LocalAutonomousEngine
         return json.dumps(LocalAutonomousEngine().verify_and_record_artifact(title, command, cwd=cwd or None), indent=2)
 
+    def swarm_deploy(self, objective: str, agents_count: int = 4, model_overrides_json: str = "{}") -> str:
+        """Deploy and run a multi-agent swarm (Architect, Engineer, Security Auditor, Verifier) using configured models."""
+        from .agent_swarm import AgentSwarmEngine
+        try:
+            overrides = json.loads(model_overrides_json) if model_overrides_json.strip() else {}
+        except json.JSONDecodeError:
+            overrides = {}
+        return AgentSwarmEngine(tool_runtime=self.runtime).deploy_swarm(objective, agents_count=agents_count, model_overrides=overrides)
+
 
 class ToolRuntime:
     """Build and execute a shared tool set for API endpoints and tests."""
@@ -517,6 +526,7 @@ class ToolRuntime:
             "forge_create_skill", "forge_list_skills",
             "memory_index_vault", "memory_export_3d_graph",
             "local_discover_endpoints", "local_batch_analyze", "local_verify_artifact",
+            "swarm_deploy",
         ):
             if name not in self.tools:
                 handler = getattr(self.services, name)
