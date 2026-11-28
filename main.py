@@ -228,7 +228,7 @@ def main():
     )
     parser.add_argument('--compact', action='store_true', help='Start in compact orb mode')
     parser.add_argument('--cockpit', '--maximized', action='store_true', dest='cockpit', help='Start directly in full Cockpit HUD mode')
-    parser.add_argument('--provider', choices=['gemini', 'openai'], default='gemini', help='Force specific provider')
+    parser.add_argument('--provider', choices=['gemini', 'openai', 'ollama'], default='', help='Force specific provider (auto-detects Gemini -> OpenAI -> Ollama by default)')
     args = parser.parse_args()
 
     if args.mcp_server:
@@ -244,8 +244,12 @@ def main():
     status = get_provider_status()
     initial_mode = "compact" if args.compact else "maximized"
 
-    # If no provider is available and user is missing all keys/services:
-    if not status["tier1_gemini"]["configured"] and not status["tier2_openai"]["configured"]:
+    has_any_provider = (
+        status["tier1_gemini"]["configured"]
+        or status["tier2_openai"]["configured"]
+        or status["tier3_ollama"]["configured"]
+    )
+    if not has_any_provider:
         from interface.api_setup import get_api_key
         new_key = get_api_key()
         if new_key:
@@ -254,13 +258,14 @@ def main():
             os.environ["GEMINI_API_KEY"] = new_key
             provider = "gemini"
         else:
-            print("[Victor] No Gemini API key configured. Please set GEMINI_API_KEY in .env.")
+            print("[Victor] No Gemini/OpenAI API key or running Ollama model found. Please configure .env or start Ollama.")
             sys.exit(0)
 
     if args.provider:
         explicit_status = {
             "gemini": status["tier1_gemini"]["configured"],
             "openai": status["tier2_openai"]["configured"],
+            "ollama": status["tier3_ollama"]["configured"],
         }
         if not explicit_status.get(args.provider, False):
             print(f"[Victor] Requested provider '{args.provider}' is not configured or reachable.")
