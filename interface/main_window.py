@@ -422,12 +422,32 @@ class VictorOrb(QWidget):
         }.get(self.current_state, self.color_idle)
         self._run_web_state()
 
+    def _push_chat_event(self, role: str, text: str) -> None:
+        if not self._web_ready or self._stopping:
+            return
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            return
+        payload = json.dumps({
+            "role": role,
+            "text": cleaned,
+            "provider": self.provider,
+            "status": self.current_state,
+            "timestamp": time.strftime("%H:%M"),
+        }, ensure_ascii=False)
+        try:
+            self.web_view.page().runJavaScript(f"window.victorChatEvent && window.victorChatEvent({payload});")
+        except Exception:
+            pass
+
     def _on_subtitle_change(self, text: str) -> None:
-        self.subtitle = str(text or "").strip()[:800]
-        display_text = self.subtitle
+        full_text = str(text or "").strip()[:8000]
+        self.subtitle = full_text
+        display_text = full_text
         if len(display_text) > 120:
             display_text = display_text[:117] + "..."
         self.subtitle_label.setText(display_text or "Ready when you are.")
+        self._push_chat_event("assistant", full_text)
         self._run_web_state()
 
     def _animate(self) -> None:
@@ -453,6 +473,7 @@ class VictorOrb(QWidget):
         return super().paintEvent(event)
 
     def _send_text(self, text: str) -> None:
+        self._push_chat_event("user", text)
         if self.agent and hasattr(self.agent, "send_text"):
             self.agent.send_text(text)
 

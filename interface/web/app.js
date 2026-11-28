@@ -143,6 +143,7 @@ function applyState(next = {}) {
     else inputBar.style.removeProperty("--threshold");
   }
   recordActivity(status, state.subtitle);
+  if (state.subtitle) appendVictorChatEntry({ role: "assistant", text: state.subtitle, provider: state.provider });
   setPowerBanner(next);
   $("presentation-status").dataset.online = String(link === "ONLINE");
 
@@ -418,6 +419,7 @@ $("command-form")?.addEventListener("submit", (event) => {
   // sendText is a void Qt slot: clearing here means the command was handed to
   // the desktop bridge, not that the agent has finished executing it.
   try {
+    appendVictorChatEntry({ role: "user", text });
     bridge.sendText(text);
     if (input.value.trim() === text) input.value = "";
     showAction("COMMAND QUEUED");
@@ -464,6 +466,250 @@ window.addEventListener("keydown", (event) => {
 
 window.addEventListener("beforeunload", () => { tracker?.stop(); window.victorOrb?.dispose(); });
 
+const chatEntries = [];
+let lastChatKey = "";
+
+function vcEscapeHtml(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function vcInlineHtml(line) {
+  const tokens = [];
+  let s = String(line || "").replace(/`([^`]+)`/g, (_, c) => {
+    const i = tokens.length;
+    tokens.push(`<code class="vc-inline-code">${vcEscapeHtml(c)}</code>`);
+    return `@@VCCODE_${i}@@`;
+  });
+  s = vcEscapeHtml(s);
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, lbl, url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">${lbl}</a>`);
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^\*])\*([^\s\*][^*]*?)\*(?!\*)/g, "$1<em>$2</em>");
+  s = s.replace(/@@VCCODE_(\d+)@@/g, (_, i) => tokens[Number(i)] || "");
+  return s;
+}
+
+function vcStripMarkdown(text) {
+  return String(text || "")
+    .replace(/```[\w-]*\n?/g, "")
+    .replace(/^#{1,4}\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .trim();
+}
+
+async function vcCopyText(rawText, label) {
+  try {
+    await navigator.clipboard.writeText(rawText);
+    showAction(label || "Copied to clipboard");
+  } catch (_) {
+    showAction("Clipboard unavailable", "error");
+  }
+}
+
+async function vcCopyRich(rawText, htmlNode) {
+  try {
+    if (window.ClipboardItem && navigator.clipboard.write) {
+      const item = new window.ClipboardItem({
+        "text/html": new Blob([htmlNode.innerHTML], { type: "text/html" }),
+        "text/plain": new Blob([vcStripMarkdown(rawText)], { type: "text/plain" }),
+      });
+      await navigator.clipboard.write([item]);
+      showAction("Copied Rich Formatted Response");
+      return;
+    }
+  } catch (_) {}
+  await vcCopyText(vcStripMarkdown(rawText), "Copied Clean Text");
+}
+
+function vcRenderGraphicalBody(rawText) {
+  const root = document.createElement("div");
+  root.className = "vc-rich-body";
+  const parts = String(rawText || "").split(/(```[\s\S]*?```)/g);
+
+  for (const part of parts) {
+    if (!part || !part.trim()) continue;
+    if (part.startsWith("```") && part.endsWith("```")) {
+      const inner = part.slice(3, -3);
+      const nl = inner.indexOf("\n");
+      const lang = (nl > -1 ? inner.slice(0, nl).trim() : "") || "code";
+      const code = (nl > -1 ? inner.slice(nl + 1) : inner).trimEnd();
+      const card = document.createElement("div");
+      card.className = "vc-code-card";
+      const hdr = document.createElement("div");
+      hdr.className = "vc-code-hdr";
+      hdr.innerHTML = `<span>${vcEscapeHtml(lang.toUpperCase())} · ${code.split("\n").length} lines</span>`;
+      const btns = document.createElement("span");
+      btns.style.display = "flex";
+      btns.style.gap = "5px";
+      const cBtn = document.createElement("button");
+      cBtn.type = "button";
+      cBtn.className = "vc-util-btn";
+      cBtn.textContent = "Copy Code";
+      cBtn.onclick = () => void vcCopyText(code, `Copied ${lang} block`);
+      const oBtn = document.createElement("button");
+      oBtn.type = "button";
+      oBtn.className = "vc-util-btn";
+      oBtn.textContent = "1-Line";
+      oBtn.onclick = () => void vcCopyText(code.replace(/\s*\n\s*/g, " ; "), "Copied 1-line command");
+      btns.append(cBtn, oBtn);
+      hdr.appendChild(btns);
+      const pre = document.createElement("pre");
+      pre.textContent = code;
+      card.append(hdr, pre);
+      root.appendChild(card);
+      continue;
+    }
+
+    const lines = part.replace(/\r\n/g, "\n").split("\n");
+    let bullets = [];
+    let kpis = [];
+    let inTable = false;
+    let tableRows = [];
+
+    const flushBullets = () => {
+      if (!bullets.length) return;
+      const ul = document.createElement("ul");
+      ul.className = "vc-insight-list";
+      ul.innerHTML = bullets.map(b => `<li>${vcInlineHtml(b)}</li>`).join("");
+      root.appendChild(ul);
+      bullets = [];
+    };
+    const flushKpis = () => {
+      if (!kpis.length) return;
+      const grid = document.createElement("div");
+      grid.className = "vc-kpi-grid";
+      grid.innerHTML = kpis.map(k => `<div class="vc-kpi-chip"><span>${vcEscapeHtml(k.k)}</span><strong>${vcInlineHtml(k.v)}</strong></div>`).join("");
+      root.appendChild(grid);
+      kpis = [];
+    };
+    const flushTable = () => {
+      if (!inTable || !tableRows.length) return;
+      const tbl = document.createElement("table");
+      tbl.className = "vc-table";
+      const thead = tableRows[0];
+      const body = tableRows.slice(1);
+      tbl.innerHTML = `<thead><tr>${thead.map(c => `<th>${vcInlineHtml(c)}</th>`).join("")}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${vcInlineHtml(c)}</td>`).join("")}</tr>`).join("")}</tbody>`;
+      root.appendChild(tbl);
+      inTable = false;
+      tableRows = [];
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (!t) { flushBullets(); flushKpis(); flushTable(); continue; }
+      const hm = t.match(/^(#{1,4})\s+(.+)$/);
+      if (hm) {
+        flushBullets(); flushKpis(); flushTable();
+        const h = document.createElement("div");
+        h.className = `vc-heading lvl-${hm[1].length}`;
+        h.innerHTML = vcInlineHtml(hm[2]);
+        root.appendChild(h);
+        continue;
+      }
+      if (/^\|.+\|$/.test(t)) {
+        flushBullets(); flushKpis();
+        const cells = t.slice(1, -1).split("|").map(c => c.trim());
+        const next = (lines[i + 1] || "").trim();
+        if (!inTable && /^\|[\s:|-]+\|$/.test(next)) { inTable = true; tableRows.push(cells); i++; continue; }
+        inTable = true;
+        tableRows.push(cells);
+        continue;
+      }
+      flushTable();
+      const callm = t.match(/^(CRITICAL|WARNING|ALERT|NOTE|TIP|SUCCESS)\s*[:\-]\s*(.+)$/i);
+      if (callm) {
+        flushBullets(); flushKpis();
+        const tag = callm[1].toUpperCase();
+        const cls = tag === "CRITICAL" ? "crit" : (tag === "WARNING" || tag === "ALERT") ? "warn" : tag === "SUCCESS" ? "ok" : "";
+        const box = document.createElement("div");
+        box.className = `vc-callout ${cls}`;
+        box.innerHTML = `<strong>${vcEscapeHtml(tag)}:</strong> ${vcInlineHtml(callm[2])}`;
+        root.appendChild(box);
+        continue;
+      }
+      const kpim = t.match(/^([A-Za-z][A-Za-z0-9 /_-]{2,26})\s*:\s*(.{1,70})$/);
+      if (kpim && !/^https?$/i.test(kpim[1])) {
+        flushBullets();
+        kpis.push({ k: kpim[1].trim(), v: kpim[2].trim() });
+        continue;
+      }
+      flushKpis();
+      const bm = t.match(/^(?:[-*+]|\d+[.)])\s+(.+)$/);
+      if (bm) { bullets.push(bm[1]); continue; }
+      flushBullets();
+      const p = document.createElement("p");
+      p.style.margin = "4px 0";
+      p.innerHTML = vcInlineHtml(t);
+      root.appendChild(p);
+    }
+    flushBullets(); flushKpis(); flushTable();
+  }
+  return root;
+}
+
+function appendVictorChatEntry(entry) {
+  const stream = $("victor-chat-stream");
+  if (!stream) return;
+  const role = entry.role === "user" ? "user" : "assistant";
+  const text = String(entry.text || "").trim();
+  if (!text) return;
+
+  // Skip short transient status strings so the single chat interval stays clean
+  const transient = /^(initializing|listening|thinking|processing|ready when you are\.?)$/i;
+  if (role === "assistant" && transient.test(text)) return;
+
+  const key = `${role}|${text}`;
+  if (key === lastChatKey) return;
+  lastChatKey = key;
+
+  const ts = entry.timestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  chatEntries.push({ role, text, timestamp: ts, provider: entry.provider || state.provider });
+
+  const card = document.createElement("article");
+  card.className = `vc-msg ${role}`;
+  const hdr = document.createElement("div");
+  hdr.className = "vc-msg-hdr";
+  hdr.innerHTML = `<span class="vc-role-pill">${role === "user" ? "YOU" : "VICTOR"}</span><span class="vc-meta-chip">${vcEscapeHtml(ts)}${role === "assistant" && entry.provider ? ` · ${vcEscapeHtml(String(entry.provider).toUpperCase())}` : ""}</span>`;
+
+  const copyBar = document.createElement("div");
+  copyBar.className = "vc-copy-bar";
+
+  const bodyEl = role === "assistant" ? vcRenderGraphicalBody(text) : (() => {
+    const p = document.createElement("div");
+    p.className = "vc-rich-body";
+    p.textContent = text;
+    return p;
+  })();
+
+  if (role === "assistant") {
+    const bTxt = document.createElement("button");
+    bTxt.type = "button"; bTxt.className = "vc-util-btn"; bTxt.textContent = "Copy Text";
+    bTxt.onclick = () => void vcCopyText(vcStripMarkdown(text), "Copied Clean Text");
+    const bMd = document.createElement("button");
+    bMd.type = "button"; bMd.className = "vc-util-btn"; bMd.textContent = "Copy MD";
+    bMd.onclick = () => void vcCopyText(text, "Copied Markdown");
+    const bRich = document.createElement("button");
+    bRich.type = "button"; bRich.className = "vc-util-btn"; bRich.textContent = "Copy Rich";
+    bRich.onclick = () => void vcCopyRich(text, bodyEl);
+    copyBar.append(bTxt, bMd, bRich);
+  } else {
+    const bCopy = document.createElement("button");
+    bCopy.type = "button"; bCopy.className = "vc-util-btn"; bCopy.textContent = "Copy";
+    bCopy.onclick = () => void vcCopyText(text, "Copied Prompt");
+    const bReuse = document.createElement("button");
+    bReuse.type = "button"; bReuse.className = "vc-util-btn"; bReuse.textContent = "Edit";
+    bReuse.onclick = () => { const inp = $("command-input"); if (inp) { inp.value = text; inp.focus(); } };
+    copyBar.append(bCopy, bReuse);
+  }
+
+  hdr.appendChild(copyBar);
+  card.append(hdr, bodyEl);
+  stream.appendChild(card);
+  stream.scrollTop = stream.scrollHeight;
+}
+
+window.victorChatEvent = appendVictorChatEntry;
+
 function connectBridge() {
   if (!window.qt?.webChannelTransport || typeof window.QWebChannel !== "function") {
     // The static preview is intentionally single-shot: Qt is either present
@@ -483,3 +729,63 @@ function connectBridge() {
 
 connectBridge();
 window.addEventListener("resize", () => applyState());
+
+// Unified Chat Toolbar & Advanced Copy/Paste Wiring
+$("paste-cmd-btn")?.addEventListener("click", async () => {
+  try {
+    const txt = await navigator.clipboard.readText();
+    const inp = $("command-input");
+    if (inp && txt) { inp.value = (inp.value ? inp.value + " " : "") + txt; inp.focus(); showAction("Pasted from clipboard"); }
+  } catch (_) {
+    showAction("Clipboard paste blocked — press Ctrl+V", "error");
+  }
+});
+$("copy-latest-btn")?.addEventListener("click", () => {
+  const last = [...chatEntries].reverse().find(c => c.role === "assistant");
+  if (last) void vcCopyText(vcStripMarkdown(last.text), "Copied Latest VICTOR Reply");
+});
+$("copy-all-chat")?.addEventListener("click", () => {
+  if (!chatEntries.length) return;
+  const full = chatEntries.map(c => `[${c.timestamp}] ${c.role.toUpperCase()}:\n${c.text}`).join("\n\n---\n\n");
+  void vcCopyText(full, `Copied ${chatEntries.length} messages`);
+});
+$("focus-chat-toggle")?.addEventListener("click", () => {
+  document.body.classList.toggle("focus-chat");
+  showAction(document.body.classList.contains("focus-chat") ? "FOCUS CHAT MODE" : "ORB LAYER BLENDED");
+});
+$("clear-chat-stream")?.addEventListener("click", () => {
+  chatEntries.length = 0;
+  lastChatKey = "";
+  const stream = $("victor-chat-stream");
+  if (stream) stream.replaceChildren();
+  showAction("Chat Stream Cleared");
+});
+document.querySelectorAll("[data-quick-cmd]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const cmd = btn.getAttribute("data-quick-cmd") || "";
+    const inp = $("command-input");
+    if (inp && cmd) {
+      inp.value = cmd;
+      if (bridge && typeof bridge.sendText === "function") {
+        appendVictorChatEntry({ role: "user", text: cmd });
+        bridge.sendText(cmd);
+        inp.value = "";
+      } else {
+        inp.focus();
+      }
+    }
+  });
+});
+window.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "c") {
+    const last = [...chatEntries].reverse().find(c => c.role === "assistant");
+    if (last) { event.preventDefault(); void vcCopyText(vcStripMarkdown(last.text), "Copied Latest VICTOR Reply"); }
+  }
+});
+
+// Welcome card on boot
+appendVictorChatEntry({
+  role: "assistant",
+  provider: "VICTOR CORE",
+  text: "### Virtual Intelligence Created to Outsmart Reality\nMode: Borderless Unified Interface\nTypography: Adaptive Graphical Cards\n- Direct **Text**, **Markdown**, **Rich HTML**, and **1-Line Code** copy-paste active.\n- Use `Ctrl+Shift+C` anytime to copy the latest response, or click a quick chip above."
+});
