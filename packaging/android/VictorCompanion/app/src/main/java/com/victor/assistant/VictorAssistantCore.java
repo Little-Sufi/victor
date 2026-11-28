@@ -87,6 +87,10 @@ public final class VictorAssistantCore {
 
             info.put("accessibility_active", VictorAccessibilityService.getInstance() != null);
             info.put("notification_listener_active", VictorNotificationService.getInstance() != null);
+            info.put("pc_paired", VictorPcLinkClient.isPaired(ctx));
+            info.put("pc_link_label", VictorPcLinkClient.getPairedLabel(ctx));
+            info.put("cpu_cores", Runtime.getRuntime().availableProcessors());
+            info.put("cpu_percent", readAndroidCpuPercent());
         } catch (Exception e) {
             try {
                 info.put("error", e.getMessage());
@@ -94,6 +98,24 @@ public final class VictorAssistantCore {
             }
         }
         return info;
+    }
+
+    private static int readAndroidCpuPercent() {
+        try (java.io.RandomAccessFile f1 = new java.io.RandomAccessFile("/proc/stat", "r")) {
+            String[] a = f1.readLine().trim().split("\\s+");
+            long idle1 = Long.parseLong(a[4]);
+            long tot1 = Long.parseLong(a[1]) + Long.parseLong(a[2]) + Long.parseLong(a[3]) + idle1;
+            Thread.sleep(120);
+            try (java.io.RandomAccessFile f2 = new java.io.RandomAccessFile("/proc/stat", "r")) {
+                String[] b = f2.readLine().trim().split("\\s+");
+                long idle2 = Long.parseLong(b[4]);
+                long tot2 = Long.parseLong(b[1]) + Long.parseLong(b[2]) + Long.parseLong(b[3]) + idle2;
+                long dt = Math.max(1L, tot2 - tot1);
+                return (int) Math.max(0, Math.min(100, Math.round(100.0 * (dt - (idle2 - idle1)) / dt)));
+            }
+        } catch (Exception ignored) {
+            return 0;
+        }
     }
 
     public static String executeNaturalCommand(Context ctx, String rawInput) {
@@ -280,7 +302,31 @@ public final class VictorAssistantCore {
             }
         }
 
-        // 7. Tap UI control / Open Android App
+        // 7. Tap UI control, Scroll/Swipe, Clipboard & Open Android App
+        if (lower.contains("scroll down")) {
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            return acc != null && acc.swipe(500f, 1500f, 500f, 500f, 280) ? "Scrolled down." : "Enable VICTOR System Automation to scroll.";
+        }
+        if (lower.contains("scroll up")) {
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            return acc != null && acc.swipe(500f, 500f, 500f, 1500f, 280) ? "Scrolled up." : "Enable VICTOR System Automation to scroll.";
+        }
+        if (lower.startsWith("copy ")) {
+            String clipText = text.substring(5).trim();
+            android.content.ClipboardManager cb = (android.content.ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null) {
+                cb.setPrimaryClip(android.content.ClipData.newPlainText("VICTOR", clipText));
+                return "Copied to Android clipboard.";
+            }
+        }
+        if (lower.equals("clipboard") || lower.equals("read clipboard")) {
+            android.content.ClipboardManager cb = (android.content.ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null && cb.hasPrimaryClip() && cb.getPrimaryClip() != null && cb.getPrimaryClip().getItemCount() > 0) {
+                CharSequence clip = cb.getPrimaryClip().getItemAt(0).coerceToText(ctx);
+                return "Clipboard:\n" + clip;
+            }
+            return "Android clipboard is empty.";
+        }
         if (lower.startsWith("tap ") || lower.startsWith("click ")) {
             String label = text.substring(text.indexOf(' ') + 1).trim();
             VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
@@ -304,12 +350,30 @@ public final class VictorAssistantCore {
             return fetchWebText(text.substring(6).trim());
         }
 
-        // 9. PC Desktop Bridge Remote Command ("pc <command>")
+        // 9. PC <-> Mobile Secure Link & Data Exchange
+        if (lower.startsWith("pair pc ")) {
+            String[] pArgs = text.substring(8).trim().split("\\s+", 2);
+            if (pArgs.length < 2) {
+                return "Usage: pair pc <http://PC_IP:8775> <6-digit-code>";
+            }
+            return VictorPcLinkClient.pairWithPc(ctx, pArgs[0], pArgs[1], "");
+        }
+        if (lower.equals("pc inbox") || lower.equals("read pc inbox") || lower.equals("sync")) {
+            return VictorPcLinkClient.fetchInboxFromPc(ctx);
+        }
+        if (lower.startsWith("send to pc ") || lower.startsWith("share with pc ")) {
+            String data = text.substring(text.indexOf("pc ") + 3).trim();
+            return VictorPcLinkClient.sendDataToPc(ctx, "Mobile Drop", data);
+        }
+        if (lower.startsWith("ask pc ") || lower.startsWith("on pc ")) {
+            String pcPrompt = text.substring(text.indexOf("pc ") + 3).trim();
+            return VictorPcLinkClient.askPcVictor(ctx, pcPrompt);
+        }
         if (lower.startsWith("pc ")) {
-            return sendToPcBridge(ctx, text.substring(3).trim());
+            return VictorPcLinkClient.execOnPc(ctx, text.substring(3).trim());
         }
 
-        // 10. Gemini AI Query (injecting Vault Context + Device Telemetry)
+        // 10. Gemini AI Query (injecting Vault Context + Device Telemetry + Anti-Hallucination Guard)
         return queryGemini(ctx, vault, text);
     }
 
@@ -513,8 +577,11 @@ public final class VictorAssistantCore {
         try {
             List<String> rules = vault.queryItems("rule", "", 5);
             List<String> facts = vault.queryItems("fact", "", 5);
-            String systemCtx = "You are VICTOR, an autonomous AI Assistant running natively on Android. "
-                    + "Address user as Sir cleanly. Active telemetry: " + getTelemetry(ctx).toString()
+            String systemCtx = "You are VICTOR (Virtual Intelligence Created to Outsmart Reality), a robotic autonomous AI Assistant running natively on Android. "
+                    + "Address user concisely as Sir. STRICT GROUNDING: NEVER invent, fabricate, or pretend device telemetry, notifications, files, PC outputs, or live prices. "
+                    + "If you need a device or PC action executed instead of guessing, reply cleanly with either [[LOCAL_CMD:<command>]] or [[PC_CHAT:<prompt>]]. "
+                    + "Verified Device Telemetry: " + getTelemetry(ctx).toString()
+                    + "\nPaired PC Status: " + VictorPcLinkClient.getPairedLabel(ctx)
                     + "\nRules: " + rules + "\nFacts: " + facts + "\nUser prompt: " + prompt;
 
             URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey);
@@ -541,12 +608,24 @@ public final class VictorAssistantCore {
             }
             if (code >= 200 && code < 300) {
                 JSONObject json = new JSONObject(resp.toString());
-                return json.getJSONArray("candidates")
+                String reply = json.getJSONArray("candidates")
                         .getJSONObject(0)
                         .getJSONObject("content")
                         .getJSONArray("parts")
                         .getJSONObject(0)
                         .getString("text").trim();
+                java.util.regex.Matcher lm = java.util.regex.Pattern.compile("\\[\\[LOCAL_CMD:([^\\]]+)\\]\\]").matcher(reply);
+                if (lm.find()) {
+                    String innerCmd = lm.group(1).trim();
+                    if (!innerCmd.equalsIgnoreCase(prompt)) {
+                        return executeNaturalCommand(ctx, innerCmd);
+                    }
+                }
+                java.util.regex.Matcher pm = java.util.regex.Pattern.compile("\\[\\[PC_CHAT:([^\\]]+)\\]\\]").matcher(reply);
+                if (pm.find()) {
+                    return VictorPcLinkClient.askPcVictor(ctx, pm.group(1).trim());
+                }
+                return reply;
             }
             return "Gemini API error (" + code + "): " + resp;
         } catch (Exception e) {

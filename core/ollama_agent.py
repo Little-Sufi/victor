@@ -58,10 +58,11 @@ class VictorOllamaAgent:
 
     @staticmethod
     def _parse_xml_tool_calls(text: str) -> list[dict[str, Any]]:
+        stripped = re.sub(r"```[\s\S]*?```", "", text or "")
         calls: list[dict[str, Any]] = []
         for name, raw_args in re.findall(
             r"<tool_call>\s*<name>([^<]+)</name>\s*<arguments>([\s\S]*?)</arguments>\s*</tool_call>",
-            text or "",
+            stripped,
             re.IGNORECASE,
         ):
             try:
@@ -86,8 +87,9 @@ class VictorOllamaAgent:
         tools_schema = self.tool_runtime.openai_tools() if self.tool_runtime else []
         sys_prompt = (
             "You are VICTOR (Virtual Intelligence Created to Outsmart Reality), an autonomous desktop, "
-            "engineering, and authorized cybersecurity operator. Use registered tools only when concrete "
-            "action or verification is needed."
+            "engineering, and authorized cybersecurity operator. "
+            "STRICT GROUNDING: Never invent, guess, or fabricate file contents, shell outputs, live prices, or device metrics; "
+            "always run a real tool first or explicitly report what data/tool is unavailable."
         )
         messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
         if history:

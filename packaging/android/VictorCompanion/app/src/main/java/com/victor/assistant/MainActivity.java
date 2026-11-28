@@ -123,6 +123,7 @@ public class MainActivity extends Activity {
         setContentView(root);
         handleLaunchIntent(getIntent());
         scheduleTelemetryPush();
+        startPcSyncLoop();
     }
 
     private Button makeQuickBtn(String label, String hexBg) {
@@ -152,18 +153,18 @@ public class MainActivity extends Activity {
         JSONObject state = new JSONObject();
         try {
             JSONObject tel = VictorAssistantCore.getTelemetry(this);
-            state.put("provider", "android");
+            state.put("provider", VictorPcLinkClient.isPaired(this) ? "pc-linked" : "android");
             state.put("status", status);
             state.put("subtitle", subtitle);
             state.put("muted", muted);
             state.put("hibernating", false);
-            state.put("link", "ONLINE");
+            state.put("link", VictorPcLinkClient.isPaired(this) ? "ONLINE · PC PAIRED" : "ONLINE");
             state.put("window_mode", windowMode);
             state.put("active_character", activeChar);
             state.put("voice", activeVoice);
             state.put("spoken_language", "en");
-            state.put("cpu_percent", 22);
-            state.put("ram_percent", tel.optInt("ram_percent", 45));
+            state.put("cpu_percent", tel.optInt("cpu_percent", 0));
+            state.put("ram_percent", tel.optInt("ram_percent", 0));
             state.put("ram_used", tel.optString("ram_used", "2.0 GB"));
             state.put("ram_total", tel.optString("ram_total", "8.0 GB"));
             state.put("disk_percent", tel.optInt("disk_percent", 40));
@@ -188,6 +189,27 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void speakRobotic(String text) {
+        if (tts == null || muted || text == null || text.trim().isEmpty()) {
+            return;
+        }
+        String clean = text
+                .replaceAll("```[\\s\\S]*?```", " Code block generated. ")
+                .replaceAll("[#*`_>~]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (clean.length() > 900) {
+            clean = clean.substring(0, 900);
+        }
+        String[] chunks = clean.split("(?<=[.!?])\\s+");
+        for (int i = 0; i < chunks.length; i++) {
+            String part = chunks[i].trim();
+            if (!part.isEmpty()) {
+                tts.speak(part, i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, "victor_reply_" + i);
+            }
+        }
+    }
+
     private void runAssistantCommand(String text) {
         if (text == null || text.trim().isEmpty()) {
             return;
@@ -202,12 +224,7 @@ public class MainActivity extends Activity {
             subtitle = result;
             pushStateToHud();
 
-            uiHandler.post(() -> {
-                if (tts != null && !muted) {
-                    String spoken = result.length() > 260 ? result.substring(0, 260) : result;
-                    tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "victor_reply");
-                }
-            });
+            uiHandler.post(() -> speakRobotic(result));
             uiHandler.postDelayed(() -> {
                 status = "idle";
                 pushStateToHud();
@@ -215,15 +232,70 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void startPcSyncLoop() {
+        Thread t = new Thread(() -> {
+            while (!isFinishing()) {
+                try {
+                    Thread.sleep(5000);
+                    if (!VictorPcLinkClient.isPaired(this)) {
+                        continue;
+                    }
+                    org.json.JSONArray tasks = VictorPcLinkClient.syncTelemetryAndPoll(this);
+                    for (int i = 0; i < tasks.length(); i++) {
+                        JSONObject task = tasks.optJSONObject(i);
+                        if (task == null) continue;
+                        String act = task.optString("action", "");
+                        JSONObject payload = task.optJSONObject("payload");
+                        if ("speak".equalsIgnoreCase(act) && payload != null) {
+                            String say = payload.optString("text", "");
+                            if (!say.isEmpty()) {
+                                subtitle = "[PC -> Phone] " + say;
+                                pushStateToHud();
+                                uiHandler.post(() -> speakRobotic(say));
+                            }
+                        } else if ("command".equalsIgnoreCase(act) && payload != null) {
+                            String c = payload.optString("command", "");
+                            if (!c.isEmpty()) {
+                                String out = VictorAssistantCore.executeNaturalCommand(this, c);
+                                VictorPcLinkClient.sendDataToPc(this, "Mobile Task Output", out);
+                            }
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    break;
+                } catch (Exception ignored) {
+                }
+            }
+        }, "victor-pc-sync");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private void applyVoicePersonaTts(String persona) {
         if (tts == null) {
             return;
         }
+        try {
+            if (tts.getVoices() != null) {
+                for (android.speech.tts.Voice v : tts.getVoices()) {
+                    String n = v.getName().toLowerCase(Locale.ROOT);
+                    if (v.getLocale() != null && "en".equalsIgnoreCase(v.getLocale().getLanguage())
+                            && (n.contains("iom") || n.contains("iol") || n.contains("male") || n.contains("-b-") || n.contains("-d-"))) {
+                        tts.setVoice(v);
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
         if ("optimus_prime".equals(persona) || "megatron".equals(persona)) {
-            tts.setPitch(0.64f);
+            tts.setPitch(0.62f);
             tts.setSpeechRate(0.92f);
+        } else if ("ultron".equals(persona)) {
+            tts.setPitch(0.76f);
+            tts.setSpeechRate(0.96f);
         } else {
-            tts.setPitch(1.0f);
+            tts.setPitch(0.90f);
             tts.setSpeechRate(1.0f);
         }
     }
@@ -268,41 +340,86 @@ public class MainActivity extends Activity {
 
     private void showAndroidControlSheet() {
         String[] options = new String[]{
+                "Pair with PC VICTOR (6-Digit Security Code)",
+                "Sync & Read PC Data Exchange Inbox",
                 "Set VICTOR as Default Digital Assistant",
                 "Enable System UI Automation (Accessibility)",
                 "Enable Notification Hub Listener",
                 "Grant Phone / Contacts / Mic / Camera Permissions",
                 "Configure Gemini API Key (Standalone AI)",
-                "Configure PC Desktop MCP URL (127.0.0.1:8080)",
                 "Run Android Security Posture Audit"
         };
         new AlertDialog.Builder(this)
-                .setTitle("VICTOR System Setup")
+                .setTitle("VICTOR System & PC Link Setup")
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
                         case 0:
-                            requestAssistantRole();
+                            showPairPcDialog();
                             break;
                         case 1:
-                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                            runAssistantCommand("pc inbox");
                             break;
                         case 2:
-                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                            requestAssistantRole();
                             break;
                         case 3:
-                            requestAllRuntimePermissions();
+                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
                             break;
                         case 4:
-                            promptPreference("Set Gemini API Key", "AIza...", VictorAssistantCore.KEY_GEMINI_API_KEY, true);
+                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
                             break;
                         case 5:
-                            promptPreference("PC MCP Bridge URL", "http://127.0.0.1:8080", VictorAssistantCore.KEY_PC_BRIDGE_URL, false);
+                            requestAllRuntimePermissions();
                             break;
                         case 6:
+                            promptPreference("Set Gemini API Key", "AIza...", VictorAssistantCore.KEY_GEMINI_API_KEY, true);
+                            break;
+                        case 7:
                             runAssistantCommand("security report");
                             break;
                     }
                 })
+                .show();
+    }
+
+    private void showPairPcDialog() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(36, 20, 36, 10);
+
+        SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
+        EditText urlInp = new EditText(this);
+        urlInp.setHint("PC Link URL (e.g. http://192.168.1.10:8775)");
+        urlInp.setText(prefs.getString(VictorPcLinkClient.KEY_PC_LINK_URL, "http://192.168.1.10:8775"));
+        layout.addView(urlInp);
+
+        EditText codeInp = new EditText(this);
+        codeInp.setInputType(InputType.TYPE_CLASS_NUMBER);
+        codeInp.setHint("6-Digit Security Code from PC ('victor --pair')");
+        layout.addView(codeInp);
+
+        EditText emailInp = new EditText(this);
+        emailInp.setHint("Optional Google / Operator Email");
+        emailInp.setText(prefs.getString(VictorPcLinkClient.KEY_ACCOUNT_EMAIL, ""));
+        layout.addView(emailInp);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Pair Mobile <-> PC VICTOR (" + VictorPcLinkClient.getPairedLabel(this) + ")")
+                .setView(layout)
+                .setPositiveButton("Pair Now", (d, w) -> {
+                    String pcUrl = urlInp.getText().toString().trim();
+                    String code = codeInp.getText().toString().trim();
+                    String em = emailInp.getText().toString().trim();
+                    subtitle = "Pairing with PC VICTOR...";
+                    pushStateToHud();
+                    new Thread(() -> {
+                        String res = VictorPcLinkClient.pairWithPc(this, pcUrl, code, em);
+                        subtitle = res;
+                        pushStateToHud();
+                        uiHandler.post(() -> speakRobotic(res));
+                    }).start();
+                })
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 

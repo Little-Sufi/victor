@@ -229,7 +229,22 @@ def main():
     parser.add_argument('--compact', action='store_true', help='Start in compact orb mode')
     parser.add_argument('--cockpit', '--maximized', action='store_true', dest='cockpit', help='Start directly in full Cockpit HUD mode')
     parser.add_argument('--provider', choices=['gemini', 'openai', 'ollama'], default='', help='Force specific provider (auto-detects Gemini -> OpenAI -> Ollama by default)')
+    parser.add_argument('--pair', action='store_true', help='Show/regenerate Mobile <-> PC pairing security code and LAN URL')
+    parser.add_argument('--link-port', type=int, default=8775, help='Port for Mobile <-> PC bidirectional relay')
     args = parser.parse_args()
+
+    if args.pair:
+        from core.mobile_pc_link import VictorMobilePcLinkState, _get_lan_ips
+        st = VictorMobilePcLinkState()
+        code = st.pairing_code
+        ips = _get_lan_ips()
+        print("\n=== VICTOR Mobile <-> PC Secure Pairing ===")
+        for ip in ips:
+            print(f"  PC Link URL : http://{ip}:{args.link_port}")
+        print(f"  Security Code: {code}")
+        print(f"  Paired Devices: {len(st.devices)}")
+        print("Enter this PC URL + 6-digit Security Code in VICTOR Android -> SYSTEM / KEYS -> Pair with PC.\n")
+        return
 
     if args.mcp_server:
         run_mcp_server(args.mcp_server)
@@ -294,6 +309,17 @@ def main():
     import atexit
     atexit.register(release_instance_lock)
 
+    # Start persistent Mobile <-> PC Bidirectional Link Server cleanly in background
+    pc_link = None
+    try:
+        from core.mobile_pc_link import VictorMobilePcLinkServer, _get_lan_ips
+        pc_link = VictorMobilePcLinkServer(port=args.link_port)
+        pc_link.start()
+        ips = _get_lan_ips()
+        print(f"[VictorLink] Mobile <-> PC Relay active on http://{ips[0]}:{args.link_port} | Pairing Code: {pc_link.state.pairing_code}")
+    except Exception as link_exc:
+        print(f"[VictorLink] Notice: {link_exc}")
+
     try:
         if args.cli:
             run_cli(provider=provider)
@@ -305,6 +331,8 @@ def main():
                 print("Falling back to CLI mode...")
                 run_cli(provider=provider)
     finally:
+        if pc_link:
+            pc_link.stop()
         release_instance_lock()
 
 

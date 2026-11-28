@@ -7,6 +7,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.IBinder;
 import android.view.Gravity;
@@ -16,24 +17,27 @@ import android.view.WindowManager;
 import android.widget.TextView;
 
 /**
- * Floating draggable Neural Orb bubble overlay for one-tap access anywhere on Android.
+ * Tiny non-intrusive edge-docked Floating Neural Orb overlay.
+ * Passes touch/keyboard focus cleanly through FLAG_NOT_FOCUSABLE + FLAG_NOT_TOUCH_MODAL
+ * so Android soft keyboards and underlying apps operate with zero interference.
  */
 public class VictorOverlayService extends Service {
     private static final String CHANNEL_ID = "victor_overlay";
     private WindowManager windowManager;
     private View orbView;
+    private long lastTapTime = 0L;
 
     @Override
     public void onCreate() {
         super.onCreate();
-        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "VICTOR Floating Orb", NotificationManager.IMPORTANCE_LOW);
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "VICTOR Mini Orb", NotificationManager.IMPORTANCE_LOW);
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
             nm.createNotificationChannel(ch);
         }
         Notification notif = new Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("VICTOR Floating Orb")
-                .setContentText("Tap orb to open VICTOR AI or hold to minimize")
+                .setContentTitle("VICTOR Mini Orb Active")
+                .setContentText("Tap for voice command · Double-tap for full HUD · Hold to hide")
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .build();
         startForeground(102, notif);
@@ -41,25 +45,34 @@ public class VictorOverlayService extends Service {
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         TextView orb = new TextView(this);
         orb.setText("V");
+        orb.setTypeface(Typeface.DEFAULT_BOLD);
         orb.setTextColor(Color.parseColor("#00F0FF"));
-        orb.setTextSize(20f);
+        orb.setTextSize(15f);
         orb.setGravity(Gravity.CENTER);
+        orb.setAlpha(0.84f);
 
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(Color.parseColor("#E607151F"));
-        circle.setStroke(5, Color.parseColor("#00F0FF"));
+        circle.setColor(Color.parseColor("#D804121B"));
+        circle.setStroke(Math.round(2.5f * getResources().getDisplayMetrics().density), Color.parseColor("#00E5FF"));
         orb.setBackground(circle);
 
-        int sizePx = Math.round(58 * getResources().getDisplayMetrics().density);
+        float density = getResources().getDisplayMetrics().density;
+        int sizePx = Math.round(40 * density);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                sizePx, sizePx,
+                sizePx,
+                sizePx,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
-        params.x = 40;
-        params.y = 260;
+        params.x = Math.max(8, screenW - sizePx - Math.round(10 * density));
+        params.y = Math.round(240 * density);
 
         orb.setOnTouchListener(new View.OnTouchListener() {
             int initX, initY;
@@ -77,11 +90,12 @@ public class VictorOverlayService extends Service {
                         touchY = event.getRawY();
                         downTime = System.currentTimeMillis();
                         moved = false;
+                        orb.setAlpha(1.0f);
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         float dx = event.getRawX() - touchX;
                         float dy = event.getRawY() - touchY;
-                        if (Math.hypot(dx, dy) > 12) {
+                        if (Math.hypot(dx, dy) > 10) {
                             moved = true;
                             params.x = initX + Math.round(dx);
                             params.y = initY + Math.round(dy);
@@ -89,16 +103,27 @@ public class VictorOverlayService extends Service {
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
-                        if (!moved) {
-                            if (System.currentTimeMillis() - downTime > 700) {
-                                stopSelf();
-                            } else {
-                                Intent launch = new Intent(VictorOverlayService.this, MainActivity.class);
-                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                                launch.putExtra("auto_listen", true);
-                                startActivity(launch);
-                            }
+                        orb.setAlpha(0.84f);
+                        if (moved) {
+                            // Snap gently to nearest left/right screen edge so center screen stays clear
+                            int curScreenW = getResources().getDisplayMetrics().widthPixels;
+                            params.x = (params.x + sizePx / 2 < curScreenW / 2)
+                                    ? Math.round(8 * density)
+                                    : Math.max(8, curScreenW - sizePx - Math.round(8 * density));
+                            windowManager.updateViewLayout(orb, params);
+                            return true;
                         }
+                        long now = System.currentTimeMillis();
+                        if (now - downTime > 650) {
+                            stopSelf();
+                            return true;
+                        }
+                        boolean isDoubleTap = (now - lastTapTime) < 360;
+                        lastTapTime = now;
+                        Intent launch = new Intent(VictorOverlayService.this, MainActivity.class);
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        launch.putExtra("auto_listen", !isDoubleTap);
+                        startActivity(launch);
                         return true;
                 }
                 return false;

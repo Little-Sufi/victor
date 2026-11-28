@@ -71,9 +71,31 @@
       </div>
     </aside>
 
-    <section id="orb-stage" aria-label="Orb presentation" aria-hidden="true">
-      <span class="stage-label">QUANTUM ENERGY SPHERE // REACTIVE AUDIO PLASMA</span>
+    <section id="orb-stage" aria-label="Orb presentation & Unified Neural Chat">
+      <span class="stage-label">VICTOR NEURAL INTERFACE // BORDERLESS SINGLE-INTERVAL STREAM</span>
       <div id="wordmark">VICTOR<span id="orb-state-label">STANDBY</span></div>
+
+      <!-- Unified Borderless Single-Interval Active Chat Stream -->
+      <div id="victor-chat-interval" class="chat-interval-shell" aria-label="VICTOR unified chat stream">
+        <div class="chat-interval-topbar">
+          <div class="chat-eq" id="victor-eq" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+          <span class="chat-stream-title">UNIFIED NEURAL STREAM</span>
+          <div class="chat-quick-chips">
+            <button type="button" class="vc-chip-btn" data-quick-cmd="Run a full host system & resource check">System Pulse</button>
+            <button type="button" class="vc-chip-btn" data-quick-cmd="List active security tools and network status">Sec Arsenal</button>
+            <button type="button" class="vc-chip-btn" data-quick-cmd="Summarize recent neural memory nodes">Memory</button>
+          </div>
+          <div class="chat-interval-actions">
+            <button type="button" id="copy-all-chat" class="vc-util-btn" title="Copy entire conversation">Copy Thread</button>
+            <button type="button" id="focus-chat-toggle" class="vc-util-btn" title="Toggle Focus Chat backdrop">Focus View</button>
+            <button type="button" id="clear-chat-stream" class="vc-util-btn" title="Clear visible transcript">Clear</button>
+          </div>
+        </div>
+        <div id="victor-chat-stream" role="log" aria-live="polite"></div>
+      </div>
+
       <div class="hud-telemetry-strip">
         <span class="hud-tel-item"><i class="hud-dot"></i> ENERGY FLUX: NOMINAL</span>
         <span class="hud-tel-item">HARMONIC RESONANCE: ACTIVE</span>
@@ -157,8 +179,19 @@
     </section>
 
     <section id="command-dock" class="cockpit-panel" aria-label="Command and transcript dock">
-      <div id="presentation-status" class="presentation-hud" data-online="true"><div class="dock-label"><span class="dock-led" aria-hidden="true"></span><span id="presentation-label">VICTOR / ONLINE</span></div><div id="presentation-detail" role="status" aria-live="polite">Ready when you are.</div></div>
-      <div class="command-area"><label class="group-label" for="command-input">COMMAND CHANNEL</label><form id="command-form" autocomplete="off"><input id="command-input" type="text" maxlength="4000" placeholder="Ask VICTOR or type a command…" aria-label="Type a command"><button id="command-send" class="orb-button" type="submit" aria-label="Send command">SEND ↵</button></form><ol id="activity-timeline" aria-label="Recent visible state transitions"></ol></div>
+      <div id="presentation-status" class="presentation-hud" data-online="true">
+        <div class="dock-label"><span class="dock-led" aria-hidden="true"></span><span id="presentation-label">VICTOR / ONLINE</span><button type="button" id="copy-latest-btn" class="vc-util-btn" style="margin-left:auto;">Copy Latest</button></div>
+        <div id="presentation-detail" role="status" aria-live="polite">Ready when you are.</div>
+      </div>
+      <div class="command-area">
+        <label class="group-label" for="command-input">COMMAND CHANNEL · CTRL+SHIFT+C COPIES LATEST</label>
+        <form id="command-form" autocomplete="off">
+          <button type="button" id="paste-cmd-btn" class="orb-button vc-paste-btn" title="Paste from clipboard">PASTE</button>
+          <input id="command-input" type="text" maxlength="4000" placeholder="Ask VICTOR, run security ops, edit files, or paste context…" aria-label="Type a command">
+          <button id="command-send" class="orb-button" type="submit" aria-label="Send command">SEND ↵</button>
+        </form>
+        <ol id="activity-timeline" aria-label="Recent visible state transitions"></ol>
+      </div>
     </section>
   </main>
 
