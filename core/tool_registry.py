@@ -352,6 +352,66 @@ class ServiceTools:
         from .adaptive_engine import AdaptiveEngine
         return json.dumps(AdaptiveEngine.auto_diagnose_and_heal(symptom), indent=2)
 
+    # --- Powerhouse CyberOps, SkillForge & Second-Brain Tools ---
+
+    def cyber_recon_dns_ssl(self, target: str) -> str:
+        """Resolve DNS records and inspect TLS/SSL certificate chains for an authorized target."""
+        from .cyber_ops import CyberOpsEngine
+        return json.dumps(CyberOpsEngine().recon_dns_ssl(target), indent=2)
+
+    def cyber_port_scan(self, host: str, ports: str = "") -> str:
+        """Scan common or comma-separated TCP ports and grab service banners on an authorized host."""
+        from .cyber_ops import CyberOpsEngine
+        port_list = [int(p.strip()) for p in ports.split(",") if p.strip().isdigit()] if ports.strip() else None
+        return json.dumps(CyberOpsEngine().port_service_scan(host, ports=port_list), indent=2)
+
+    def cyber_http_audit(self, url: str) -> str:
+        """Audit HTTP security headers, server banner, and CORS posture on an authorized target URL."""
+        from .cyber_ops import CyberOpsEngine
+        return json.dumps(CyberOpsEngine().http_security_audit(url), indent=2)
+
+    def cyber_web_exposure_probe(self, base_url: str) -> str:
+        """Baseline-verified exposure probe for sensitive endpoints (.env, .git, swagger, robots) with soft-404 suppression."""
+        from .cyber_ops import CyberOpsEngine
+        return json.dumps(CyberOpsEngine().web_exposure_probe(base_url), indent=2)
+
+    def cyber_crypto_utility(self, action: str, data: str, algorithm: str = "sha256") -> str:
+        """Perform hash generation/identification, JWT decode, or Shannon secret entropy analysis."""
+        from .cyber_ops import CyberOpsEngine
+        return json.dumps(CyberOpsEngine().crypto_utility(action, data, algorithm), indent=2)
+
+    def cyber_run_security_tool(self, tool: str, args_str: str = "") -> str:
+        """Execute an installed native security binary (nmap, nuclei, gobuster, ffuf, sqlmap, nikto, curl, etc.)."""
+        from .cyber_ops import CyberOpsEngine
+        return json.dumps(CyberOpsEngine().run_security_tool(tool, args_str), indent=2)
+
+    def cyber_generate_vapt_report(self, title: str, target: str, findings_json: str = "[]") -> str:
+        """Generate and persist a structured Markdown VAPT report inside data/reports/."""
+        from .cyber_ops import CyberOpsEngine
+        try:
+            findings = json.loads(findings_json)
+        except json.JSONDecodeError:
+            findings = [{"severity": "INFO", "title": "Note", "detail": findings_json}]
+        return json.dumps(CyberOpsEngine().generate_pentest_report(title, target, findings), indent=2)
+
+    def forge_create_skill(self, name: str, description: str, code: str) -> str:
+        """Author, AST-validate, persist, and hot-register a new Python skill into VICTOR."""
+        from .skill_forge import SkillForge
+        return json.dumps(SkillForge().create_skill(name, description, code, runtime=self.runtime), indent=2)
+
+    def forge_list_skills(self) -> str:
+        """List all persisted self-authored Python skills in VICTOR's SkillForge."""
+        from .skill_forge import SkillForge
+        return json.dumps(SkillForge().list_skills(), indent=2)
+
+    def memory_index_vault(self, vault_path: str) -> str:
+        """Index an Obsidian or Markdown knowledge directory into VICTOR's semantic Second Brain."""
+        return json.dumps(self.runtime.memory.index_markdown_vault(vault_path), indent=2)
+
+    def memory_export_3d_graph(self, limit: int = 120) -> str:
+        """Export VICTOR's memory vault as 3D Neural City spatial nodes and semantic edges."""
+        return json.dumps(self.runtime.memory.export_3d_graph(limit=limit), indent=2)
+
 
 class ToolRuntime:
     """Build and execute a shared tool set for API endpoints and tests."""
@@ -436,10 +496,22 @@ class ToolRuntime:
             "analyze_user_sentiment", "synthesize_creative_concept",
             "introspect_environment", "learn_system_association", "synthesize_custom_tool",
             "list_synthesized_tools", "auto_diagnose_and_heal",
+            "cyber_recon_dns_ssl", "cyber_port_scan", "cyber_http_audit",
+            "cyber_web_exposure_probe", "cyber_crypto_utility",
+            "cyber_run_security_tool", "cyber_generate_vapt_report",
+            "forge_create_skill", "forge_list_skills",
+            "memory_index_vault", "memory_export_3d_graph",
         ):
             if name not in self.tools:
                 handler = getattr(self.services, name)
                 self.tools[name] = RegisteredTool(name, (inspect.getdoc(handler) or name).split("\n")[0], schema_for(handler), handler)
+
+        # Hot-load SkillForge skills from skills/
+        try:
+            from .skill_forge import SkillForge
+            SkillForge().load_all_skills(runtime=self)
+        except Exception:
+            pass
 
         # Hot-load all previously synthesized dynamic tools from disk
         try:

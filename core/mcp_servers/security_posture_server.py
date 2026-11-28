@@ -61,6 +61,35 @@ def sec_generate_posture_report() -> str:
     return json.dumps(_engine().generate_posture_report())
 
 
+@server.tool()
+def cyber_recon_dns_ssl(target: str) -> str:
+    """Resolve DNS records and inspect TLS/SSL certificates for an authorized security target."""
+    from core.cyber_ops import CyberOpsEngine
+    return json.dumps(CyberOpsEngine().recon_dns_ssl(target))
+
+
+@server.tool()
+def cyber_port_service_scan(host: str, ports: str = "") -> str:
+    """Perform TCP port scan and service banner grabbing against an authorized host."""
+    from core.cyber_ops import CyberOpsEngine
+    p_list = [int(x.strip()) for x in ports.split(",") if x.strip().isdigit()] if ports.strip() else None
+    return json.dumps(CyberOpsEngine().port_service_scan(host, ports=p_list))
+
+
+@server.tool()
+def cyber_http_security_audit(url: str) -> str:
+    """Audit HTTP security headers and CORS configuration on an authorized web target."""
+    from core.cyber_ops import CyberOpsEngine
+    return json.dumps(CyberOpsEngine().http_security_audit(url))
+
+
+@server.tool()
+def cyber_web_exposure_probe(base_url: str) -> str:
+    """Probe sensitive web endpoints using differential soft-404 suppression."""
+    from core.cyber_ops import CyberOpsEngine
+    return json.dumps(CyberOpsEngine().web_exposure_probe(base_url))
+
+
 def run_standalone() -> None:
     asyncio.run(server.run_stdio_async())
 

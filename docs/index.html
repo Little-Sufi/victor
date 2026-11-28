@@ -3,63 +3,215 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VICTOR — Autonomous AI Operator Portal</title>
+  <title>VICTOR — Virtual Intelligence Created to Outsmart Reality</title>
   <link rel="icon" href="assets/victor-logo.svg" type="image/svg+xml" />
   <style>
 :root { --bg:#060911; --card:#0d1424; --border:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --accent:#22d3ee; --accent2:#10b981; }
 * { box-sizing:border-box; margin:0; padding:0; }
 body { font-family:Inter,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
-.wrap { max-width:1100px; margin:0 auto; padding:28px 20px 64px; }
-nav { display:flex; justify-content:space-between; align-items:center; padding:14px 0 28px; border-bottom:1px solid var(--border); flex-wrap:wrap; gap:12px; }
+.wrap { max-width:1180px; margin:0 auto; padding:24px 20px 64px; }
+nav { display:flex; justify-content:space-between; align-items:center; padding:12px 0 22px; border-bottom:1px solid var(--border); flex-wrap:wrap; gap:12px; }
 .brand { display:flex; align-items:center; gap:12px; font-weight:800; font-size:1.15rem; color:#f8fafc; text-decoration:none; }
 .brand img { width:36px; height:36px; border-radius:8px; }
 .links { display:flex; gap:14px; flex-wrap:wrap; }
 .links a { color:var(--muted); text-decoration:none; font-size:.92rem; font-weight:500; }
 .links a:hover { color:var(--accent); }
-.hero { padding:42px 0 32px; }
-.pill { display:inline-block; padding:4px 12px; border-radius:999px; font-size:.78rem; font-weight:700; letter-spacing:.04em; background:#083344; color:#67e8f9; border:1px solid #0e7490; margin-bottom:14px; }
-h1 { font-size:clamp(2rem,4vw,2.9rem); line-height:1.15; margin-bottom:14px; color:#f8fafc; }
-.lead { color:var(--muted); max-width:760px; font-size:1.05rem; margin-bottom:24px; }
+.hero { padding:30px 0 22px; }
+.pill { display:inline-block; padding:4px 12px; border-radius:999px; font-size:.76rem; font-weight:700; letter-spacing:.04em; background:#083344; color:#67e8f9; border:1px solid #0e7490; margin-bottom:12px; }
+h1 { font-size:clamp(1.8rem,3.6vw,2.6rem); line-height:1.15; margin-bottom:12px; color:#f8fafc; }
+.lead { color:var(--muted); max-width:860px; font-size:1rem; margin-bottom:20px; }
 .cta { display:flex; gap:12px; flex-wrap:wrap; }
-.btn { display:inline-flex; align-items:center; gap:8px; padding:10px 18px; border-radius:10px; font-weight:600; text-decoration:none; font-size:.94rem; border:1px solid var(--border); color:var(--text); background:var(--card); cursor:pointer; }
+.btn { display:inline-flex; align-items:center; gap:8px; padding:9px 16px; border-radius:10px; font-weight:600; text-decoration:none; font-size:.9rem; border:1px solid var(--border); color:var(--text); background:var(--card); cursor:pointer; }
+.btn:hover { border-color:var(--accent); }
 .btn.primary { background:linear-gradient(135deg,#06b6d4,#10b981); color:#041019; border:none; }
-.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; margin:28px 0; }
-.card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:20px; }
-.card h3 { font-size:1.05rem; margin-bottom:8px; color:#f8fafc; }
-.card p, .card li { color:var(--muted); font-size:.92rem; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(255px,1fr)); gap:16px; margin:22px 0; }
+.card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; }
+.card h3 { font-size:1.02rem; margin-bottom:7px; color:#f8fafc; }
+.card p, .card li { color:var(--muted); font-size:.89rem; }
+.tag { display:inline-block; font-size:.7rem; font-weight:700; color:#67e8f9; margin-bottom:6px; letter-spacing:.04em; }
+.city-wrap { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; margin:20px 0; }
+.city-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px; }
+#cityCanvas { width:100%; height:360px; background:radial-gradient(circle at center,#0b1930 0%,#03060d 100%); border:1px solid var(--border); border-radius:10px; cursor:grab; display:block; }
+.city-info { font-size:.82rem; color:#7dd3fc; margin-top:8px; min-height:20px; }
 code, pre { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:#03060c; border:1px solid var(--border); border-radius:8px; }
-pre { padding:14px; overflow-x:auto; font-size:.86rem; color:#cbd5e1; margin-top:12px; }
-input, select { background:#03060c; color:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:9px 12px; font-size:.92rem; }
-footer { margin-top:48px; padding-top:20px; border-top:1px solid var(--border); color:var(--muted); font-size:.85rem; display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+pre { padding:12px; overflow-x:auto; font-size:.82rem; color:#cbd5e1; margin-top:10px; }
+footer { margin-top:42px; padding-top:18px; border-top:1px solid var(--border); color:var(--muted); font-size:.84rem; display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; }
 </style>
 </head>
 <body>
   <div class="wrap">
     <nav>
-      <a class="brand" href="https://little-sufi.github.io/"><img src="assets/victor-logo.svg" alt="VICTOR — Autonomous AI Operator Portal" /><span>VICTOR</span></a>
+      <a class="brand" href="https://little-sufi.github.io/"><img src="assets/victor-logo.svg" alt="VICTOR Logo" /><span>VICTOR</span></a>
       <div class="links">
         <a href="https://little-sufi.github.io/">Portfolio Hub</a>
         <a href="https://github.com/Little-Sufi/victor">GitHub Repo</a>
         <a href="https://www.linkedin.com/in/amarsufiyankc">LinkedIn</a>
       </div>
     </nav>
-    
+
     <section class="hero">
-      <span class="pill">NODE.JS + PYTHON · MULTI-TIER AI + HOST AUTOMATION</span>
-      <h1>VICTOR AI Host Operator</h1>
-      <p class="lead">Multi-tier autonomous desktop assistant combining Gemini Live bidirectional audio/vision, OpenAI fallback, and offline local Ollama execution with WebSocket IPC and OS automation.</p>
-      <div class="cta"><a class="btn primary" href="https://github.com/Little-Sufi/victor">View Repository</a></div>
+      <span class="pill">OFFLINE + CLOUD · CYBERSECURITY OPS · SKILL FORGE · 3D SECOND BRAIN</span>
+      <h1>VICTOR — Virtual Intelligence Created to Outsmart Reality</h1>
+      <p class="lead">Multi-tier autonomous AI companion, OS operator, and cybersecurity assistant featuring Tier 1 Gemini Live bidirectional audio/vision, Tier 2 OpenAI fallback, Tier 3 multi-turn offline Ollama tool execution, Kokoro-82M &amp; Piper neural TTS, faster-whisper local STT, SkillForge hot-reloading, and authorized CyberOps tooling.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/Little-Sufi/victor">Explore Source on GitHub</a>
+        <button class="btn" onclick="resetCityCamera()">Reset 3D Memory City</button>
+      </div>
     </section>
-    <div class="grid">
-      <div class="card"><h3>3-Tier Zero-Collision Routing</h3><p>Tier 1 Google Gemini Live API, Tier 2 OpenAI ChatGPT, Tier 3 Local Ollama (`deepseek-r1` / `qwen2.5-coder`).</p></div>
-      <div class="card"><h3>Real-Time Audio &amp; Vision</h3><p>24kHz PCM audio DSP pipeline alongside screen/webcam context via OpenCV and Playwright.</p></div>
-      <div class="card"><h3>WebSocket IPC &amp; PySide6 UI</h3><p>Node.js WebSocket bridge (`ws://127.0.0.1:8765`) paired with interactive PySide6 desktop orb interface.</p></div>
+
+    <div class="city-wrap">
+      <div class="city-head">
+        <div>
+          <h3>3D Neural Memory City &amp; CyberOps Graph</h3>
+          <span style="font-size:.82rem;color:var(--muted);">Interactive spatial map of VICTOR's subsystems, semantic memory clusters, SkillForge plugins, and CyberOps modules (drag to rotate, click filter below)</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn" onclick="filterCity('all')">All Clusters</button>
+          <button class="btn" onclick="filterCity('cyberops')">CyberOps</button>
+          <button class="btn" onclick="filterCity('speech')">Voice (Kokoro/Whisper)</button>
+          <button class="btn" onclick="filterCity('memory')">Second Brain / Vault</button>
+        </div>
+      </div>
+      <canvas id="cityCanvas" width="1100" height="360"></canvas>
+      <div class="city-info" id="cityInfo">Drag to orbit 3D Neural Memory City · Auto-rotating spatial clusters</div>
     </div>
-    
+
+    <div class="grid">
+      <div class="card">
+        <span class="tag">CORE · OFFLINE AGENTIC BRAIN</span>
+        <h3>Multi-Turn Ollama Tool Loop</h3>
+        <p><code>core/ollama_agent.py</code> executes multi-step <code>/api/chat</code> tool-calling (native JSON + XML fallback) across auto-discovered local models for zero-fee offline operation.</p>
+      </div>
+      <div class="card">
+        <span class="tag">SECURITY · RED &amp; BLUE OPS</span>
+        <h3>CyberOps &amp; MCP Security Server</h3>
+        <p><code>core/cyber_ops.py</code> provides DNS/TLS recon, TCP port/banner scanning, HTTP security header &amp; CORS audits, baseline-verified exposure probing, JWT/hash crypto tools, native <code>nmap/nuclei/sqlmap/gobuster</code> runners, and Markdown VAPT reporting.</p>
+      </div>
+      <div class="card">
+        <span class="tag">SPEECH · ZERO-CLOUD AUDIO</span>
+        <h3>Kokoro-82M + Whisper + Piper</h3>
+        <p><code>core/speech.py</code> and <code>core/audio_input.py</code> pair <code>faster-whisper</code> VAD transcription with Kokoro-82M neural TTS, Piper ONNX, and Windows SAPI sentence streaming.</p>
+      </div>
+      <div class="card">
+        <span class="tag">AUTONOMY · SELF-EVOLVING</span>
+        <h3>SkillForge + 3D Semantic Memory</h3>
+        <p><code>core/skill_forge.py</code> AST-validates and hot-loads VICTOR-authored skills at runtime, while <code>core/memory_store.py</code> indexes Obsidian Markdown vaults with local Ollama <code>nomic-embed-text</code> embeddings.</p>
+      </div>
+    </div>
+
+<pre># Quick Start Offline Powerhouse CLI:
+python3 main.py --provider ollama
+
+# Run Authorized Security MCP Server:
+python3 -m core.mcp_servers.security_posture_server</pre>
+
     <footer>
       <span>Maintained by Amar Sufiyan KC (@Little-Sufi)</span>
-      <span>Hosted via GitHub Pages</span>
+      <span>VICTOR — Virtual Intelligence Created to Outsmart Reality</span>
     </footer>
   </div>
+
+<script>
+const NODES = [
+  { id:"core", label:"VICTOR Core", cat:"memory", x:0, y:8, z:0, color:"#22d3ee", size:10 },
+  { id:"ollama", label:"Ollama Agent Loop", cat:"memory", x:-14, y:4, z:8, color:"#34d399", size:8 },
+  { id:"obsidian", label:"Obsidian Vault Indexer", cat:"memory", x:-18, y:10, z:-6, color:"#34d399", size:7 },
+  { id:"nomic", label:"nomic-embed Vectors", cat:"memory", x:-10, y:-4, z:-12, color:"#34d399", size:7 },
+  { id:"recon", label:"CyberRecon DNS/TLS", cat:"cyberops", x:16, y:9, z:6, color:"#f43f5e", size:8 },
+  { id:"ports", label:"TCP Port & Banner Scan", cat:"cyberops", x:20, y:2, z:-5, color:"#f43f5e", size:8 },
+  { id:"http", label:"HTTP Header & CORS Audit", cat:"cyberops", x:12, y:-5, z:12, color:"#fb7185", size:7 },
+  { id:"probe", label:"Soft-404 Exposure Probe", cat:"cyberops", x:18, y:12, z:-12, color:"#fb7185", size:7 },
+  { id:"vapt", label:"VAPT Markdown Reports", cat:"cyberops", x:10, y:11, z:14, color:"#fda4af", size:6 },
+  { id:"whisper", label:"faster-whisper VAD STT", cat:"speech", x:-4, y:14, z:16, color:"#a78bfa", size:8 },
+  { id:"kokoro", label:"Kokoro-82M Neural TTS", cat:"speech", x:4, y:15, z:15, color:"#c084fc", size:8 },
+  { id:"piper", label:"Piper ONNX / SAPI", cat:"speech", x:0, y:18, z:10, color:"#c084fc", size:6 },
+  { id:"forge", label:"SkillForge Hot-Loader", cat:"memory", x:-12, y:14, z:2, color:"#fbbf24", size:8 },
+  { id:"mcp", label:"MCP Security Server", cat:"cyberops", x:8, y:-7, z:-14, color:"#f43f5e", size:7 }
+];
+const EDGES = [
+  ["core","ollama"],["core","recon"],["core","whisper"],["core","kokoro"],["core","forge"],["core","mcp"],
+  ["ollama","obsidian"],["obsidian","nomic"],["recon","ports"],["ports","http"],["http","probe"],["probe","vapt"],
+  ["whisper","kokoro"],["kokoro","piper"],["forge","recon"],["mcp","recon"]
+];
+
+let rotY = 0.4, rotX = 0.25, dragging = false, lastX = 0, lastY = 0, activeFilter = "all";
+const canvas = document.getElementById("cityCanvas");
+const ctx = canvas.getContext("2d");
+
+function resetCityCamera() { rotY = 0.4; rotX = 0.25; activeFilter = "all"; }
+function filterCity(cat) {
+  activeFilter = cat;
+  document.getElementById("cityInfo").textContent = cat === "all" ? "Showing all 3D Neural Memory City clusters" : `Filtered cluster: ${cat.toUpperCase()}`;
+}
+
+canvas.addEventListener("mousedown", e => { dragging = true; lastX = e.clientX; lastY = e.clientY; canvas.style.cursor = "grabbing"; });
+window.addEventListener("mouseup", () => { dragging = false; canvas.style.cursor = "grab"; });
+window.addEventListener("mousemove", e => {
+  if (!dragging) return;
+  rotY += (e.clientX - lastX) * 0.008;
+  rotX += (e.clientY - lastY) * 0.008;
+  lastX = e.clientX; lastY = e.clientY;
+});
+
+function project(n) {
+  const cy = Math.cos(rotY), sy = Math.sin(rotY);
+  const cx = Math.cos(rotX), sx = Math.sin(rotX);
+  const x1 = n.x * cy - n.z * sy;
+  const z1 = n.x * sy + n.z * cy;
+  const y2 = n.y * cx - z1 * sx;
+  const z2 = n.y * sx + z1 * cx + 52;
+  const f = 360 / Math.max(12, z2);
+  return { sx: canvas.width / 2 + x1 * f, sy: canvas.height / 2 - y2 * f, z: z2, scale: f };
+}
+
+function drawCity() {
+  if (!dragging) rotY += 0.004;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle floor grid
+  ctx.strokeStyle = "rgba(34,211,238,0.08)";
+  ctx.lineWidth = 1;
+  for (let g = -24; g <= 24; g += 6) {
+    const a = project({ x: g, y: -10, z: -24 }), b = project({ x: g, y: -10, z: 24 });
+    ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+    const c = project({ x: -24, y: -10, z: g }), d = project({ x: 24, y: -10, z: g });
+    ctx.beginPath(); ctx.moveTo(c.sx, c.sy); ctx.lineTo(d.sx, d.sy); ctx.stroke();
+  }
+
+  const pts = {};
+  NODES.forEach(n => { pts[n.id] = { ...project(n), node: n }; });
+
+  // Edges
+  ctx.lineWidth = 1.2;
+  for (const [s, t] of EDGES) {
+    const a = pts[s], b = pts[t];
+    if (!a || !b) continue;
+    const vis = activeFilter === "all" || a.node.cat === activeFilter || b.node.cat === activeFilter;
+    ctx.strokeStyle = vis ? "rgba(125,211,252,0.35)" : "rgba(125,211,252,0.06)";
+    ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+  }
+
+  // Depth-sorted nodes
+  Object.values(pts).sort((a, b) => b.z - a.z).forEach(p => {
+    const vis = activeFilter === "all" || p.node.cat === activeFilter;
+    ctx.globalAlpha = vis ? 1.0 : 0.2;
+    const r = Math.max(3, p.node.size * (p.scale / 8));
+    // 3D building pillar down to grid
+    const base = project({ x: p.node.x, y: -10, z: p.node.z });
+    ctx.strokeStyle = p.node.color;
+    ctx.beginPath(); ctx.moveTo(base.sx, base.sy); ctx.lineTo(p.sx, p.sy); ctx.stroke();
+
+    ctx.fillStyle = p.node.color;
+    ctx.beginPath(); ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "600 11px Inter, system-ui, sans-serif";
+    ctx.fillText(p.node.label, p.sx + r + 5, p.sy + 3);
+    ctx.globalAlpha = 1.0;
+  });
+
+  requestAnimationFrame(drawCity);
+}
+drawCity();
+</script>
 </body>
 </html>

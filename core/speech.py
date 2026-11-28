@@ -465,9 +465,24 @@ def _select_backend() -> SpeechBackend:
     """Select a backend without opening a device or making a network call."""
 
     requested = os.getenv("VICTOR_SPEECH_BACKEND", "auto").strip().lower()
-    if requested not in {"auto", "piper", "elevenlabs", "sapi"}:
-        raise SpeechBackendUnavailable("VICTOR_SPEECH_BACKEND must be auto, piper, elevenlabs, or sapi.")
+    if requested not in {"auto", "kokoro", "piper", "elevenlabs", "sapi"}:
+        raise SpeechBackendUnavailable("VICTOR_SPEECH_BACKEND must be auto, kokoro, piper, elevenlabs, or sapi.")
     reasons: list[str] = []
+
+    kokoro_model = os.getenv("KOKORO_MODEL", "").strip()
+    kokoro_voices = os.getenv("KOKORO_VOICES", "").strip()
+    if requested in {"auto", "kokoro"} and kokoro_model:
+        if not Path(kokoro_model).is_file():
+            reasons.append(f"KOKORO_MODEL does not point to a file: {kokoro_model}")
+        elif _optional_import("kokoro_onnx") is not None:
+            try:
+                return _KokoroBackend(kokoro_model, kokoro_voices or str(Path(kokoro_model).with_name("voices-v1.0.bin")))
+            except Exception as exc:
+                reasons.append(f"Kokoro unavailable: {exc}")
+        else:
+            reasons.append("kokoro-onnx is not installed.")
+    elif requested == "kokoro":
+        reasons.append("KOKORO_MODEL is not configured.")
 
     model_path = os.getenv("PIPER_MODEL", "").strip()
     if requested in {"auto", "piper"} and model_path:
@@ -511,6 +526,72 @@ def _select_backend() -> SpeechBackend:
 
     detail = "; ".join(reasons) or "no backend was configured"
     raise SpeechBackendUnavailable(f"No speech backend is available: {detail}")
+
+
+class _KokoroBackend:
+    """Offline neural TTS backend powered by Kokoro-82M (kokoro-onnx)."""
+
+    _VOICES = {
+        "optimus_prime": "am_adam",
+        "megatron": "am_michael",
+        "ultron": "bm_george",
+        "Victor": "am_adam",
+    }
+
+    def __init__(self, model_path: str, voices_path: str) -> None:
+        kokoro_mod = _optional_import("kokoro_onnx")
+        if kokoro_mod is None or not hasattr(kokoro_mod, "Kokoro"):
+            raise SpeechBackendUnavailable("kokoro-onnx package is required for Kokoro TTS")
+        self._kokoro = kokoro_mod.Kokoro(model_path, voices_path)
+        self._stream: Any | None = None
+        self._stream_rate: int | None = None
+        self._lock = threading.Lock()
+        self._cancel_requested = threading.Event()
+
+    def speak(self, text: str, profile: str, cancel_event: threading.Event) -> None:
+        sounddevice = _optional_import("sounddevice")
+        if sounddevice is None:
+            raise SpeechBackendUnavailable("sounddevice is required for Kokoro playback")
+        self._cancel_requested.clear()
+        voice = os.getenv("VICTOR_KOKORO_VOICE") or self._VOICES.get(_profile_key(profile), "am_adam")
+        samples, sample_rate = self._kokoro.create(text, voice=voice, speed=1.0, lang="en-us")
+        pcm = np.clip(np.asarray(samples, dtype=np.float32) * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+        bytes_per_chunk = max(2, int(sample_rate * 0.020) * 2)
+        for offset in range(0, len(pcm), bytes_per_chunk):
+            if cancel_event.is_set() or self._cancel_requested.is_set():
+                return
+            part = pcm[offset:offset + bytes_per_chunk]
+            with self._lock:
+                if self._stream is None or self._stream_rate != sample_rate:
+                    self._close_stream_locked()
+                    options = {"samplerate": sample_rate, "channels": 1, "dtype": "int16", "blocksize": 0}
+                    device = _configured_output_device()
+                    if device is not None:
+                        options["device"] = device
+                    self._stream = sounddevice.RawOutputStream(**options)
+                    self._stream.start()
+                    self._stream_rate = sample_rate
+                if self._stream is not None:
+                    self._stream.write(part)
+
+    def stop(self) -> None:
+        self._cancel_requested.set()
+        with self._lock:
+            self._close_stream_locked()
+
+    def request_stop(self) -> None:
+        self._cancel_requested.set()
+
+    def _close_stream_locked(self) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            finally:
+                self._stream = None
+                self._stream_rate = None
+
+    close = stop
 
 
 class _PiperBackend:

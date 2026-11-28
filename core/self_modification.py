@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import pathlib
-import subprocess
-from typing import Any, Dict, List, Optional
+
+from core.app_config import get_project_root
 
 logger = logging.getLogger("victor.self_mod")
+
 
 class SelfModificationEngine:
     """Enables VICTOR to analyze, patch, refactor, and evolve his own source code and runtime instructions."""
 
-    def __init__(self, project_root: str = r"E:\VICTOR\victor") -> None:
-        self.project_root = pathlib.Path(project_root)
+    def __init__(self, project_root: str | pathlib.Path | None = None) -> None:
+        self.project_root = pathlib.Path(project_root) if project_root else get_project_root()
 
     def inspect_module(self, module_name: str) -> str:
         """Read source code of a core module for analysis and dynamic self-improvement."""

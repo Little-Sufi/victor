@@ -77,9 +77,13 @@ class MemoryStore:
                     source TEXT NOT NULL DEFAULT 'user',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
-                    archived INTEGER NOT NULL DEFAULT 0
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    embedding TEXT NOT NULL DEFAULT '[]'
                 )"""
                     )
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
+                if "embedding" not in cols:
+                    conn.execute("ALTER TABLE memories ADD COLUMN embedding TEXT NOT NULL DEFAULT '[]'")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at)")
 
@@ -257,3 +261,79 @@ class MemoryStore:
         except json.JSONDecodeError:
             data["tags"] = []
         return data
+
+    def embed_with_ollama(self, text: str, model: str = "nomic-embed-text", host: str = "http://127.0.0.1:11434") -> list[float]:
+        """Compute semantic vector embeddings locally via Ollama when available (zero cloud API)."""
+        import urllib.request
+        payload = json.dumps({"model": model, "input": text[:2000]}).encode("utf-8")
+        try:
+            req = urllib.request.Request(f"{host.rstrip('/')}/api/embed", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                embs = data.get("embeddings") or []
+                return [float(x) for x in embs[0]] if embs else []
+        except Exception:
+            return []
+
+    def index_markdown_vault(self, vault_path: str, *, category: str = "vault", max_files: int = 200) -> dict[str, Any]:
+        """Index an Obsidian/Markdown knowledge vault into VICTOR's persistent Second Brain."""
+        from pathlib import Path
+        root = Path(vault_path).expanduser().resolve()
+        if not root.is_dir():
+            return {"indexed": 0, "error": f"Directory not found: {root}"}
+        count = 0
+        for md in sorted(root.rglob("*.md"))[:max_files]:
+            try:
+                raw = md.read_text(encoding="utf-8", errors="replace").strip()
+                if not raw:
+                    continue
+                snippet = f"[{md.stem}] {raw[:800]}"
+                tags = ["obsidian", md.parent.name.lower()] + [t.lower() for t in re.findall(r"#([A-Za-z0-9_-]{2,30})", raw)[:6]]
+                mid = self.remember(snippet, category=category, tags=list(dict.fromkeys(tags)), importance=0.65, source="vault")
+                vec = self.embed_with_ollama(snippet)
+                if vec:
+                    with self._lock, closing(self._connect()) as conn:
+                        with conn:
+                            conn.execute("UPDATE memories SET embedding = ? WHERE id = ?", (json.dumps(vec), mid))
+                count += 1
+            except Exception:
+                continue
+        return {"indexed": count, "vault_path": str(root)}
+
+    def export_3d_graph(self, limit: int = 120) -> dict[str, Any]:
+        """Export memory vault nodes and shared-tag/category edges for 3D Neural City visualization."""
+        import math
+        items = self.recall(limit=limit)
+        nodes: list[dict[str, Any]] = []
+        edges: list[dict[str, str]] = []
+        cats = sorted({m.get("category", "general") for m in items})
+        cat_index = {c: i for i, c in enumerate(cats)}
+
+        for idx, m in enumerate(items):
+            ci = cat_index.get(m.get("category", "general"), 0)
+            angle = (ci / max(1, len(cats))) * 2 * math.pi + (idx * 0.45)
+            radius = 12.0 + (idx % 5) * 4.5
+            nodes.append({
+                "id": m["id"],
+                "label": str(m["content"])[:60],
+                "category": m.get("category", "general"),
+                "tags": m.get("tags", []),
+                "importance": float(m.get("importance", 0.5)),
+                "x": round(math.cos(angle) * radius, 2),
+                "y": round(float(m.get("importance", 0.5)) * 18.0 + (idx % 4) * 1.8, 2),
+                "z": round(math.sin(angle) * radius, 2),
+            })
+
+        tag_buckets: dict[str, list[str]] = {}
+        for m in items:
+            for t in m.get("tags", []):
+                tag_buckets.setdefault(str(t).lower(), []).append(m["id"])
+        seen_edges: set[tuple[str, str]] = set()
+        for ids in tag_buckets.values():
+            for i in range(min(len(ids) - 1, 6)):
+                pair = (ids[i], ids[i + 1])
+                if pair not in seen_edges:
+                    seen_edges.add(pair)
+                    edges.append({"source": pair[0], "target": pair[1]})
+
+        return {"nodes": nodes, "edges": edges, "categories": cats}
