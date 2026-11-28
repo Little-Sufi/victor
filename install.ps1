@@ -53,6 +53,15 @@ if (Test-Path "package.json") {
         Write-Host "[OK] Node modules installed." -ForegroundColor Green
     }
 }
+if (Test-Path "interface\web\package.json") {
+    Write-Host "Installing WebGL HUD dependencies..." -ForegroundColor Yellow
+    Push-Location "interface\web"
+    & npm install --no-audit --prefer-offline 2>$null
+    Pop-Location
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[OK] WebGL HUD dependencies installed." -ForegroundColor Green
+    }
+}
 
 # 6. Setup .env
 if (-not (Test-Path ".env")) {

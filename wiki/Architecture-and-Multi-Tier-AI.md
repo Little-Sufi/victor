@@ -1,6 +1,6 @@
 # ⚡ Multi-Tier AI Architecture
 
-VICTOR features a zero-collision, 3-tier fallback engine designed to guarantee continuous operation regardless of cloud network conditions or quota limits.
+VICTOR features a 3-tier provider resolver. It selects the configured provider at startup, prefers an explicit provider setting, and exposes the same permissioned host tools to Gemini, OpenAI, and Ollama text modes.
 
 ---
 
@@ -18,14 +18,14 @@ VICTOR features a zero-collision, 3-tier fallback engine designed to guarantee c
  │  • Sub-second bidirectional streaming WebSockets            │
  │  • Real-time video vision (Webcam & Desktop)                │
  └──────────────────────────────┬──────────────────────────────┘
-                                │ (On Quota / Network Error)
+                                 │ (Provider unavailable at startup)
                                 ▼
  ┌─────────────────────────────────────────────────────────────┐
  │  Tier 2: OpenAI ChatGPT (Secondary Fallback)                │
  │  • Model: gpt-4o / gpt-4o-mini                              │
  │  • Conversational reasoning & tool execution                │
  └──────────────────────────────┬──────────────────────────────┘
-                                │ (On Quota / Offline)
+                                 │ (No higher-priority provider available)
                                 ▼
  ┌─────────────────────────────────────────────────────────────┐
  │  Tier 3: Local Ollama (Tertiary / Offline Air-Gapped)        │

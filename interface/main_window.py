@@ -1,426 +1,924 @@
-"""
-VICTOR Interface - Advanced Glowing Orb
-A dynamic, animated, futuristic glowing orb interface powered by Gemini Live API.
-Completely translucent (no square box), draggable, with energy rings and responsive states.
-"""
-import sys
-import os
-import math
-import random
-import threading
+"""Embedded VICTOR desktop HUD with compact floating and expanded modes."""
+
+from __future__ import annotations
+
 import asyncio
+import json
+import math
+import os
+import random
+import sys
+import threading
+import time
 from pathlib import Path
 
+from PySide6.QtCore import QEvent, QUrl, Qt, QRect, QPoint, Signal, QTimer
+from PySide6.QtGui import QAction, QColor, QConicalGradient, QPainter, QPen, QRadialGradient, QRegion
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEnginePermission, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QLabel, QApplication, QSystemTrayIcon, QMenu, 
-    QGraphicsDropShadowEffect, QStyle, QInputDialog, QLineEdit
-)
-from PySide6.QtCore import (
-    Qt, QTimer, QPointF, Signal
-)
-from PySide6.QtGui import (
-    QColor, QPainter, QRadialGradient, QConicalGradient, QPen, QMouseEvent, QAction
+    QApplication,
+    QGraphicsDropShadowEffect,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+    QStyle,
 )
 
-# Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.gemini_live import VictorLiveAgent
+from core.provider_bridge import TextProviderBridge
+from interface.web_bridge import VictorWebBridge
+
+
+class VictorWebView(QWebEngineView):
+    """Transparent WebView; the top-level owner handles drag events."""
 
 
 class VictorOrb(QWidget):
-    """Futuristic Floating Orb Interface for VICTOR."""
-    
-    # Thread-safe Qt signals
+    """Floating/expanded WebGL orb with an explicit Qt-to-web bridge."""
+
     status_signal = Signal(str)
     subtitle_signal = Signal(str)
+    window_mode_signal = Signal(str)
 
-    def __init__(self):
+    def __init__(self, provider: str = "gemini") -> None:
         super().__init__()
-        
+        self.provider = provider.lower().strip()
         self.agent = None
-        self.agent_thread = None
-        self.drag_position = None
-        self._is_drag = False
-        
-        # Visual animation parameters
+        self.agent_thread: threading.Thread | None = None
+        self.current_state = "idle"
+        self.subtitle = "VICTOR initializing…"
+        self.window_mode = "maximized"
+        self._last_telemetry_time = 0.0
+        self._system_telemetry_cache: dict[str, object] = {
+            "cpu_percent": 0.0,
+            "ram_percent": 0.0,
+            "ram_used": "0.0 GB",
+            "ram_total": "0.0 GB",
+            "disk_percent": 0.0,
+            "disk_free": "0.0 GB free",
+            "uptime": "0h 0m",
+            "battery": "AC POWER",
+            "load_avg": "0.00 0.00 0.00",
+            "mcp_active": 3,
+            "mcp_total": 5,
+            "mcp_tools": 40,
+            "rev_active": 4,
+            "kali_tools": 8,
+        }
+        self._web_ready = False
+        self._stopping = False
+        self._compact_geometry = None
+        self._drag_offset = QPoint(0, 0)
+        self._dragging = False
+        self._drag_widgets: list[QWidget] = []
         self.phase = 0.0
-        self.base_radius = 70.0
         self.pulse_radius = 0.0
-        
-        # State Colors
-        self.color_idle = QColor(0, 240, 255)       # Electric Cyan
-        self.color_listening = QColor(48, 209, 88)  # Neon Green
-        self.color_thinking = QColor(191, 90, 242)  # Holographic Purple
-        self.color_speaking = QColor(10, 132, 255)  # Energetic Deep Blue
-        
+        self.color_idle = QColor(0, 240, 255)
+        self.color_listening = QColor(48, 209, 88)
+        self.color_thinking = QColor(191, 90, 242)
+        self.color_speaking = QColor(10, 132, 255)
         self.current_color = self.color_idle
         self.target_color = self.color_idle
-        self.current_state = "idle"
-        
+        self._state_timer = QTimer(self)
+        self._state_timer.setInterval(100)
+        self._state_timer.timeout.connect(self._run_web_state)
+        self.anim_timer = QTimer(self)
+        self.anim_timer.setInterval(16)
+        self.anim_timer.timeout.connect(self._animate)
+
         self._setup_window()
         self._setup_ui()
         self._setup_system_tray()
-        
-        # Connect signals
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._shutdown)
+        self._state_timer.start()
+        self.anim_timer.start()
         self.status_signal.connect(self._on_status_change)
         self.subtitle_signal.connect(self._on_subtitle_change)
-        
-        # Smooth 60fps render loop
-        self.anim_timer = QTimer(self)
-        self.anim_timer.timeout.connect(self._animate)
-        self.anim_timer.start(16)
-        
+        self.window_mode_signal.connect(self._set_window_mode)
         self._start_agent()
 
-    def _setup_window(self):
-        self.setWindowTitle("VICTOR")
-        self.setFixedSize(400, 440)
-        
-        # Frameless, transparent, stays on top
-        self.setWindowFlags(
-            Qt.FramelessWindowHint |
-            Qt.WindowStaysOnTopHint
-        )
+    def _setup_window(self) -> None:
+        self.setWindowTitle("VICTOR AI")
+        self.setObjectName("victor")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        
-        # Center in screen
-        screen = QApplication.primaryScreen().geometry()
-        self.move(
-            (screen.width() - 400) // 2,
-            (screen.height() - 440) // 2
-        )
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        self.resize(360, 360)
+        self.setStyleSheet("#victor { background: transparent; border: none; }")
 
-    def _setup_ui(self):
+        icon_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "interface", "web", "assets", "victor_icon.png")
+        if os.path.exists(icon_path):
+            from PySide6.QtGui import QIcon
+            self.setWindowIcon(QIcon(icon_path))
+
+    def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 275, 20, 20)
-        
-        # Futuristic HUD Subtitle
-        self.subtitle_label = QLabel("Initializing VICTOR...")
-        self.subtitle_label.setAlignment(Qt.AlignCenter)
-        self.subtitle_label.setWordWrap(True)
-        self.subtitle_label.setStyleSheet("""
-            QLabel {
-                color: rgba(255, 255, 255, 230);
-                font-family: 'Segoe UI', 'Helvetica Neue', 'Arial', sans-serif;
-                font-size: 13px;
-                font-weight: 600;
-                background-color: rgba(10, 12, 20, 190);
-                border: 1px solid rgba(0, 240, 255, 60);
-                border-radius: 16px;
-                padding: 10px 18px;
-            }
-        """)
-        
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(25)
-        shadow.setColor(QColor(0, 240, 255, 70))
-        shadow.setOffset(0, 4)
-        self.subtitle_label.setGraphicsEffect(shadow)
-        
-        layout.addWidget(self.subtitle_label)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-    def _start_agent(self):
-        """Starts VictorLiveAgent in a dedicated daemon thread."""
-        def on_status(s):
-            self.status_signal.emit(s)
-            
-        def on_subtitle(text):
+        self.web_view = VictorWebView(self)
+        self.web_view.setContextMenuPolicy(Qt.NoContextMenu)
+        self.web_view.setMouseTracking(True)
+        # QWebEngineView can route page input through an internal child widget.
+        # Install the filter on the view and every current child; it is repeated
+        # after page load because Chromium may create its render child lazily.
+        self._install_drag_filters()
+        self.web_view.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.web_view.setStyleSheet("background: transparent; border: none;")
+        settings = self.web_view.settings()
+        settings.setAttribute(QWebEngineSettings.WebGLEnabled, True)
+        settings.setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)
+        settings.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)
+        settings.setAttribute(QWebEngineSettings.LocalStorageEnabled, True)
+        settings.setAttribute(QWebEngineSettings.ShowScrollBars, False)
+        # Zero browsing restriction inside the HUD: popups, fullscreen video,
+        # autoplay, plugins, PDFs, screen capture and mixed content all stay on.
+        for attribute_name, enabled in (
+            ("FullScreenSupportEnabled", True),
+            ("JavascriptCanOpenWindows", True),
+            ("PlaybackRequiresUserGesture", False),
+            ("PdfViewerEnabled", True),
+            ("PluginsEnabled", True),
+            ("AllowRunningInsecureContent", True),
+            ("ScreenCaptureEnabled", True),
+            ("FocusOnNavigationEnabled", False),
+        ):
+            attribute = getattr(QWebEngineSettings, attribute_name, None)
+            if attribute is None:  # attribute absent on this Qt version
+                continue
+            settings.setAttribute(attribute, enabled)
+        self.web_view.page().setBackgroundColor(QColor(0, 0, 0, 0))
+        self.web_view.page().permissionRequested.connect(self._on_permission_requested)
+
+        self.web_channel = QWebChannel(self.web_view.page())
+        self.bridge = VictorWebBridge(
+            state_provider=self._web_state,
+            on_ready=self._on_web_ready,
+            on_send_text=self._send_text,
+            on_toggle_mute=self._toggle_mute,
+            on_interrupt=self._interrupt,
+            on_hide=self.hide_to_background,
+            on_window_mode=self._set_window_mode,
+            on_voice_profile=self._set_voice_profile,
+            on_quit=self._quit,
+            on_calibrate_mic=self._calibrate_microphone,
+            on_wake_up=self._on_wake_up,
+            on_hibernate=self._on_hibernate,
+            on_sleep_for=self._on_sleep_for,
+            on_set_spoken_language=self._on_set_spoken_language,
+            on_approve_action=self._on_approve_action,
+            on_reject_action=self._on_reject_action,
+        )
+        self.web_channel.registerObject("victorBridge", self.bridge)
+        self.web_view.page().setWebChannel(self.web_channel)
+        self.web_view.loadStarted.connect(self._on_page_load_started)
+        self.web_view.loadFinished.connect(self._on_page_loaded)
+
+        index_path = Path(__file__).parent / "web" / "dist" / "index.html"
+        if not index_path.is_file():
+            index_path = Path(__file__).parent / "web" / "index.html"
+        self.web_view.setUrl(QUrl.fromLocalFile(str(index_path.resolve())))
+        layout.addWidget(self.web_view)
+
+        self.subtitle_label = QLabel("Initializing VICTOR…", self)
+        self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.subtitle_label.setWordWrap(True)
+        self.subtitle_label.setStyleSheet(
+            "QLabel { color: #b2ebf2; font-family: 'Consolas', 'Segoe UI', monospace; "
+            "font-size: 11px; font-weight: 600; letter-spacing: 0.5px; background: rgba(0, 18, 23, 0.88); "
+            "border: none; border-radius: 12px; padding: 6px 12px; }"
+        )
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(24)
+        shadow.setColor(QColor(0, 196, 212, 90))
+        shadow.setOffset(0, 3)
+        self.subtitle_label.setGraphicsEffect(shadow)
+        self.subtitle_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.subtitle_label.setGeometry(16, self.height() - 58, self.width() - 32, 50)
+
+    def _on_permission_requested(self, permission: QWebEnginePermission) -> None:
+        # No restrictions inside the HUD webview: grant every capability the
+        # page asks for (media capture, geolocation, notifications, clipboard).
+        permission.grant()
+
+    def _web_state(self) -> dict[str, object]:
+        host_agent = getattr(self.agent, "host_agent", self.agent)
+        speech_input = getattr(self.agent, "speech_input", None)
+
+        def number(value: object) -> float:
+            try:
+                result = float(value or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+            return result if math.isfinite(result) else 0.0
+
+        now = time.monotonic()
+        if now - self._last_telemetry_time > 1.0:
+            self._last_telemetry_time = now
+            try:
+                import psutil
+                cpu_p = psutil.cpu_percent(interval=None)
+                vm = psutil.virtual_memory()
+                du = psutil.disk_usage("/")
+                boot = psutil.boot_time()
+                up_s = int(time.time() - boot)
+                up_h, up_m = divmod(up_s // 60, 60)
+                batt = psutil.sensors_battery()
+                batt_str = f"{int(batt.percent)}%" if batt else "AC POWER"
+                loads = os.getloadavg() if hasattr(os, "getloadavg") else (0.0, 0.0, 0.0)
+
+                mcp_hub = getattr(self.agent, "mcp_hub", None)
+                mcp_active = 3
+                mcp_total = 5
+                mcp_tools = 40
+                if mcp_hub and hasattr(mcp_hub, "get_summary"):
+                    summ = mcp_hub.get_summary()
+                    mcp_active = summ.get("active_servers", 3)
+                    mcp_total = summ.get("total_servers", 5)
+                    mcp_tools = summ.get("callable_tools_count", 40)
+
+                rev_active = 4
+                rev_engine = getattr(self.agent, "revenue_engine", None)
+                if rev_engine and hasattr(rev_engine, "get_summary"):
+                    rev_active = rev_engine.get_summary().get("active_pipelines", 4)
+
+                self._system_telemetry_cache.update({
+                    "cpu_percent": float(cpu_p),
+                    "ram_percent": float(vm.percent),
+                    "ram_used": f"{vm.used / (1024**3):.1f} GB",
+                    "ram_total": f"{vm.total / (1024**3):.1f} GB",
+                    "disk_percent": float(du.percent),
+                    "disk_free": f"{du.free / (1024**3):.1f} GB free",
+                    "uptime": f"{up_h}h {up_m}m",
+                    "battery": batt_str,
+                    "load_avg": f"{loads[0]:.2f} {loads[1]:.2f} {loads[2]:.2f}",
+                    "mcp_active": mcp_active,
+                    "mcp_total": mcp_total,
+                    "mcp_tools": mcp_tools,
+                    "rev_active": rev_active,
+                    "kali_tools": 8,
+                })
+            except Exception:
+                pass
+
+        active_character = getattr(host_agent, "active_character", "optimus_prime")
+        voice_name = getattr(host_agent, "voice_name", "Charon")
+        is_running = getattr(self.agent, "is_running", False)
+        agent_conn = getattr(self.agent, "connection_state", None)
+        if not agent_conn:
+            connection_state = "online" if is_running else "booting"
+        else:
+            connection_state = agent_conn
+        input_level = getattr(speech_input, "input_level", getattr(host_agent, "input_level", 0.0))
+        input_threshold = getattr(
+            speech_input,
+            "effective_threshold",
+            getattr(host_agent, "mic_voice_threshold", 0.0),
+        )
+        recognition_state = getattr(speech_input, "recognition_state", "")
+        res = {
+            "provider": self.provider,
+            "status": self.current_state,
+            "subtitle": self.subtitle,
+            "muted": bool(getattr(self.agent, "is_muted", False)),
+            "hibernating": bool(getattr(host_agent, "is_hibernating", False)),
+            "wake_phrase": str(getattr(host_agent, "wake_phrase", "victor wake up")),
+            "link": str(connection_state).upper() if self.agent and not self._stopping else "BOOTING",
+            "window_mode": self.window_mode,
+            "active_character": active_character,
+            "voice": voice_name,
+            "spoken_language": getattr(host_agent, "spoken_language", "en"),
+            "audio_level": number(input_level),
+            "input_level": number(input_level),
+            "input_threshold": number(input_threshold),
+            "recognition_state": str(recognition_state or ("listening" if self.current_state == "listening" else "off")),
+            "output_level": number(
+                getattr(host_agent, "output_level", 0.0)
+                or getattr(getattr(self.agent, "voice_output", None), "output_level", 0.0)
+            ),
+        }
+        res.update(self._system_telemetry_cache)
+        return res
+
+    def _run_web_state(self) -> None:
+        if not self._web_ready or self._stopping:
+            return
+        payload = json.dumps(self._web_state(), ensure_ascii=False)
+        try:
+            self.web_view.page().runJavaScript(f"window.setVictorState({payload});")
+        except Exception:
+            # A page can be torn down between the timer check and this call.
+            self._web_ready = False
+
+    def _on_page_load_started(self) -> None:
+        self._web_ready = False
+
+    def _on_page_loaded(self, success: bool) -> None:
+        if self._stopping:
+            return
+        if not success:
+            self._web_ready = False
+            self.subtitle_signal.emit("VICTOR HUD failed to load.")
+            return
+        self._install_drag_filters()
+        self._web_ready = True
+        self._run_web_state()
+
+    def _install_drag_filters(self) -> None:
+        for widget in [self.web_view, *self.web_view.findChildren(QWidget)]:
+            if widget in self._drag_widgets:
+                continue
+            widget.setMouseTracking(True)
+            widget.installEventFilter(self)
+            self._drag_widgets.append(widget)
+
+    def _on_web_ready(self) -> None:
+        if self._stopping:
+            return
+        self._web_ready = True
+        self._run_web_state()
+
+    def _start_agent(self) -> None:
+        def on_status(status: str) -> None:
+            self.status_signal.emit(status)
+
+        def on_subtitle(text: str) -> None:
             self.subtitle_signal.emit(text)
 
-        self.agent = VictorLiveAgent(
-            on_status_change=on_status,
-            on_subtitle_change=on_subtitle
-        )
+        def on_window_mode(mode: str) -> None:
+            self.window_mode_signal.emit(mode)
 
-        def run_loop():
+        if self.provider == "gemini":
+            self.agent = VictorLiveAgent(
+                on_status_change=on_status,
+                on_subtitle_change=on_subtitle,
+                on_window_mode_change=on_window_mode,
+                on_failover=self._handle_failover,
+            )
+        else:
+            self.agent = TextProviderBridge(
+                self.provider,
+                on_status_change=on_status,
+                on_subtitle_change=on_subtitle,
+                on_window_mode_change=on_window_mode,
+            )
+
+        def run_agent() -> None:
             try:
-                asyncio.run(self.agent.run())
-            except Exception as e:
-                print(f"[Victor Orb] Agent thread error: {e}")
+                if self.provider == "gemini":
+                    asyncio.run(self.agent.run())
+                else:
+                    self.agent.start()
+            except Exception as exc:
+                print(f"[Victor Orb] Agent thread error: {exc}")
+                if self.provider == "gemini":
+                    fallback = "openai" if os.getenv("OPENAI_API_KEY") else ""
+                    if fallback:
+                        print(f"[Victor Orb] Auto-recovering via {fallback}...")
+                        self._handle_failover(fallback)
+                    else:
+                        self.status_signal.emit("offline")
+                        self.subtitle_signal.emit(f"Gemini API link error: {exc}")
+                else:
+                    self.status_signal.emit("offline")
+                    self.subtitle_signal.emit(f"VICTOR link error: {exc}")
 
-        self.agent_thread = threading.Thread(target=run_loop, daemon=True)
+        self.agent_thread = threading.Thread(target=run_agent, name="victor-agent", daemon=True)
         self.agent_thread.start()
 
-    def _on_status_change(self, status: str):
-        self.current_state = status
-        if status == "listening":
-            self.target_color = self.color_listening
-        elif status == "thinking":
-            self.target_color = self.color_thinking
-        elif status == "speaking":
-            self.target_color = self.color_speaking
-        else: # idle
-            self.target_color = self.color_idle
+    def _handle_failover(self, target_provider: str) -> None:
+        """Seamlessly hot-swaps to offline/local provider without restarting the GUI."""
+        print(f"[Victor Orb] Seamless failover initiated: target={target_provider}")
+        self.provider = target_provider.lower().strip()
+        self.status_signal.emit("thinking")
+        self.subtitle_signal.emit(f"Swapping to {self.provider.title()} provider...")
+        self.agent = TextProviderBridge(
+            self.provider,
+            on_status_change=self.status_signal.emit,
+            on_subtitle_change=self.subtitle_signal.emit,
+            on_window_mode_change=self.window_mode_signal.emit,
+        )
+        self.agent_thread = threading.Thread(target=self.agent.start, name="victor-failover-agent", daemon=True)
+        self.agent_thread.start()
 
-    def _on_subtitle_change(self, text: str):
-        display_text = text.strip()
+    def _on_status_change(self, status: str) -> None:
+        self.current_state = status if status in {"idle", "listening", "thinking", "speaking", "offline"} else "idle"
+        self.target_color = {
+            "listening": self.color_listening,
+            "thinking": self.color_thinking,
+            "speaking": self.color_speaking,
+            "offline": QColor(255, 69, 58),
+        }.get(self.current_state, self.color_idle)
+        self._run_web_state()
+
+    def _on_subtitle_change(self, text: str) -> None:
+        self.subtitle = str(text or "").strip()[:800]
+        display_text = self.subtitle
         if len(display_text) > 120:
             display_text = display_text[:117] + "..."
-        self.subtitle_label.setText(display_text)
+        self.subtitle_label.setText(display_text or "Ready when you are.")
+        self._run_web_state()
 
-    def _animate(self):
-        # Progress phase
-        dt = 0.05
-        self.phase += dt
-        
-        # Color interpolation
-        r = int(self.current_color.red() + (self.target_color.red() - self.current_color.red()) * 0.08)
-        g = int(self.current_color.green() + (self.target_color.green() - self.current_color.green()) * 0.08)
-        b = int(self.current_color.blue() + (self.target_color.blue() - self.current_color.blue()) * 0.08)
-        self.current_color = QColor(r, g, b)
-        
-        # Dynamic pulse radius based on state
+    def _animate(self) -> None:
+        if self._stopping:
+            return
+        self.phase += 0.05
+        self.current_color = QColor(
+            int(self.current_color.red() + (self.target_color.red() - self.current_color.red()) * 0.08),
+            int(self.current_color.green() + (self.target_color.green() - self.current_color.green()) * 0.08),
+            int(self.current_color.blue() + (self.target_color.blue() - self.current_color.blue()) * 0.08),
+        )
         if self.current_state == "listening":
             self.pulse_radius = math.sin(self.phase * 3.5) * 10.0
-            self.phase += 0.04
         elif self.current_state == "thinking":
             self.pulse_radius = math.sin(self.phase * 4.5) * 7.0
-            self.phase += 0.08
         elif self.current_state == "speaking":
             self.pulse_radius = math.sin(self.phase * 5.5) * 14.0 + random.uniform(-2.5, 2.5)
-            self.phase += 0.06
         else:
-            # Idle smooth breathing
-            self.pulse_radius = math.sin(self.phase * 1.0) * 4.0
-            
+            self.pulse_radius = math.sin(self.phase) * 4.0
         self.update()
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        
-        center = QPointF(self.width() / 2.0, 145.0)
-        current_radius = self.base_radius + self.pulse_radius
-        
-        cr = self.current_color.red()
-        cg = self.current_color.green()
-        cb = self.current_color.blue()
-        
-        # 1. AMBIENT GLOW (Diffused aura)
-        painter.save()
-        glow_radius = current_radius + 95.0
-        glow_grad = QRadialGradient(center, glow_radius)
-        glow_grad.setColorAt(0.0, QColor(cr, cg, cb, 0))
-        glow_grad.setColorAt(0.4, QColor(cr, cg, cb, 25))
-        glow_grad.setColorAt(0.7, QColor(cr, cg, cb, 10))
-        glow_grad.setColorAt(1.0, QColor(cr, cg, cb, 0))
-        painter.setBrush(glow_grad)
-        painter.setPen(Qt.NoPen)
-        painter.drawEllipse(center, glow_radius, glow_radius)
-        painter.restore()
-        
-        # 2. GLASS SPHERE SHELL (Multi-layer gradient)
-        painter.save()
-        main_grad = QRadialGradient(center, current_radius)
-        main_grad.setColorAt(0.0, QColor(255, 255, 255, 230))
-        main_grad.setColorAt(0.3, QColor(cr, cg, cb, 190))
-        main_grad.setColorAt(0.7, QColor(cr, cg, cb, 90))
-        main_grad.setColorAt(0.9, QColor(min(cr+55, 255), min(cg+55, 255), min(cb+55, 255), 180))
-        main_grad.setColorAt(1.0, QColor(cr, cg, cb, 0))
-        painter.setBrush(main_grad)
-        painter.setPen(Qt.NoPen)
-        painter.drawEllipse(center, current_radius, current_radius)
-        painter.restore()
+    def paintEvent(self, event) -> None:
+        return super().paintEvent(event)
 
-        # 3. OUTER ROTATING ENERGY RING 1
-        painter.save()
-        ring1_radius = current_radius + 10.0
-        ring1_grad = QConicalGradient(center, math.degrees(self.phase * 1.2))
-        ring1_grad.setColorAt(0.0, QColor(cr, cg, cb, 0))
-        ring1_grad.setColorAt(0.25, QColor(255, 255, 255, 220))
-        ring1_grad.setColorAt(0.5, QColor(cr, cg, cb, 120))
-        ring1_grad.setColorAt(0.75, QColor(255, 255, 255, 220))
-        ring1_grad.setColorAt(1.0, QColor(cr, cg, cb, 0))
-        
-        pen1 = QPen(ring1_grad, 2.2)
-        pen1.setCapStyle(Qt.RoundCap)
-        painter.setPen(pen1)
-        painter.setBrush(Qt.NoBrush)
-        painter.drawEllipse(center, ring1_radius, ring1_radius)
-        painter.restore()
+    def _send_text(self, text: str) -> None:
+        if self.agent and hasattr(self.agent, "send_text"):
+            self.agent.send_text(text)
 
-        # 4. COUNTER-ROTATING ENERGY RING 2
-        painter.save()
-        ring2_radius = current_radius + 20.0
-        ring2_grad = QConicalGradient(center, -math.degrees(self.phase * 1.8))
-        ring2_grad.setColorAt(0.0, QColor(255, 255, 255, 0))
-        ring2_grad.setColorAt(0.3, QColor(cr, cg, cb, 160))
-        ring2_grad.setColorAt(0.7, QColor(cr, cg, cb, 160))
-        ring2_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
-        
-        pen2 = QPen(ring2_grad, 1.4)
-        painter.setPen(pen2)
-        painter.setBrush(Qt.NoBrush)
-        painter.drawEllipse(center, ring2_radius, ring2_radius)
-        painter.restore()
+    def _toggle_mute(self) -> None:
+        if not self.agent or not hasattr(self.agent, "is_muted"):
+            self.subtitle_signal.emit(f"{self.provider.title()} text mode has no microphone.")
+            return
+        self.agent.is_muted = not self.agent.is_muted
+        self.subtitle_signal.emit("🎤 Mic muted." if self.agent.is_muted else "🎤 Mic active — speak freely.")
+        self._run_web_state()
 
-        # 5. INNER ENERGY CORE (Intense pulsing when active/speaking)
-        if self.current_state in ["speaking", "thinking"]:
-            painter.save()
-            core_radius = current_radius * 0.45 + (random.uniform(-3, 3) if self.current_state == "speaking" else 0)
-            core_grad = QRadialGradient(center, core_radius)
-            core_grad.setColorAt(0.0, QColor(255, 255, 255, 255))
-            core_grad.setColorAt(0.5, QColor(cr, cg, cb, 210))
-            core_grad.setColorAt(1.0, QColor(cr, cg, cb, 0))
-            painter.setBrush(core_grad)
-            painter.setPen(Qt.NoPen)
-            painter.drawEllipse(center, core_radius, core_radius)
-            painter.restore()
+    def _calibrate_microphone(self) -> None:
+        calibrate = getattr(self.agent, "calibrate_microphone", None)
+        if not callable(calibrate):
+            speech_input = getattr(self.agent, "speech_input", None)
+            calibrate = getattr(speech_input, "calibrate_microphone", None)
+        if not callable(calibrate):
+            self.subtitle_signal.emit(f"Microphone calibration is unavailable in {self.provider.title()} mode.")
+            return
+        try:
+            available = calibrate()
+        except Exception as exc:
+            self.subtitle_signal.emit(f"Microphone calibration unavailable: {exc}")
+            return
+        self.subtitle_signal.emit(
+            "Microphone calibration started — stay quiet briefly."
+            if available
+            else "Microphone calibration unavailable while muted or speaking."
+        )
 
-        painter.end()
+    def _set_voice_profile(self, profile: str) -> None:
+        labels = {
+            "optimus_prime": "Optimus Prime",
+            "megatron": "Megatron",
+            "ultron": "Ultron",
+            "jarvis": "JARVIS",
+        }
+        if profile not in labels:
+            self.subtitle_signal.emit("Unknown voice profile.")
+            return
+        target = self.agent.host_agent if hasattr(self.agent, "host_agent") else self.agent
+        if target and hasattr(target, "request_character_persona"):
+            target.request_character_persona(profile)
+            self.subtitle_signal.emit(f"Switching voice to {labels[profile]}…")
+        else:
+            self.subtitle_signal.emit(f"Voice switching is unavailable in {self.provider.title()} mode.")
 
-    # --- Mouse Gestures & Window Movement ---
-    def mousePressEvent(self, event: QMouseEvent):
-        if event.button() == Qt.LeftButton:
-            self.drag_position = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
-            self._is_drag = False
-            event.accept()
-
-    def mouseMoveEvent(self, event: QMouseEvent):
-        if event.buttons() == Qt.LeftButton and self.drag_position:
-            self.move(event.globalPosition().toPoint() - self.drag_position)
-            self._is_drag = True
-            event.accept()
-
-    def mouseReleaseEvent(self, event: QMouseEvent):
-        if event.button() == Qt.LeftButton:
-            if not self._is_drag:
-                # Click gesture: toggle mute or interrupt speech
-                self._on_orb_clicked()
-            self._is_drag = False
-            event.accept()
-
-    def mouseDoubleClickEvent(self, event: QMouseEvent):
-        """Double click opens quick text command prompt."""
-        if event.button() == Qt.LeftButton:
-            self._prompt_text_command()
-            event.accept()
-
-    def _on_orb_clicked(self):
-        """Action when user taps/clicks the orb."""
+    def _interrupt(self) -> None:
         if not self.agent:
             return
-        if self.agent.is_speaking:
-            # Tap orb to silence / interrupt
-            self.agent.is_speaking = False
-            while not self.agent.audio_out_queue.empty():
-                try:
-                    self.agent.audio_out_queue.get_nowait()
-                    self.agent.audio_out_queue.task_done()
-                except:
-                    break
-            self.subtitle_label.setText("VICTOR: Silenced")
-            self.target_color = self.color_idle
-        else:
-            # Tap orb to toggle mute
-            self.agent.is_muted = not self.agent.is_muted
-            if self.agent.is_muted:
-                self.subtitle_label.setText("🎤 Mic Muted (Click orb to unmute)")
-                self.target_color = QColor(255, 69, 58) # Red
+        if getattr(self.agent, "is_speaking", False):
+            if hasattr(self.agent, "interrupt_output"):
+                self.agent.interrupt_output()
             else:
-                self.subtitle_label.setText("🎤 Mic Active — speak freely")
-                self.target_color = self.color_idle
+                self.agent.is_speaking = False
+                output_queue = getattr(self.agent, "audio_out_queue", None)
+                if output_queue:
+                    while not output_queue.empty():
+                        try:
+                            output_queue.get_nowait()
+                            output_queue.task_done()
+                        except Exception:
+                            break
+            self.subtitle_signal.emit("VICTOR: Output interrupted.")
+            self.status_signal.emit("idle")
+        else:
+            self.subtitle_signal.emit("VICTOR: No active output.")
 
-    def _prompt_text_command(self):
-        """Opens a dialog to send a text command directly to Victor."""
+    # -- hibernation / manual wake ----------------------------------------------
+
+    def _on_wake_up(self, reason: str) -> None:
+        self.subtitle = "VICTOR wake word heard — standing by, Sir."
+        self.subtitle_signal.emit(self.subtitle)
+        if self.agent and hasattr(self.agent, "wake_up"):
+            self.agent.wake_up(reason=reason)
+
+    def _on_hibernate(self) -> None:
+        self.subtitle = "Hibernating, Sir…"
+        self.subtitle_signal.emit(self.subtitle)
+        if self.agent and hasattr(self.agent, "hibernate"):
+            self.agent.hibernate()
+
+    def _on_sleep_for(self, seconds: int) -> None:
+        self.subtitle = f"Hibernating for {seconds}s — auto-wake online."
+        self.subtitle_signal.emit(self.subtitle)
+        if self.agent and hasattr(self.agent, "sleep_for"):
+            self.agent.sleep_for(seconds)
+
+    def _on_set_spoken_language(self, language: str) -> None:
+        if self.agent and hasattr(self.agent, "set_spoken_language"):
+            self.agent.set_spoken_language(language)
+
+    def _set_window_mode(self, mode: str) -> None:
+        if self._stopping:
+            return
+        normalized = (mode or "compact").strip().lower()
+        if normalized in {"hidden", "hide", "tray", "minimized", "minimize", "minimized_to_tray"}:
+            self.window_mode = "hidden"
+            if self.isFullScreen():
+                self.showNormal()
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(16777215, 16777215)
+            self.clearMask()
+            self.hide()
+            self._run_web_state()
+            return
+
+        if normalized in {"windowed", "expanded"}:
+            if self.window_mode == "compact":
+                self._compact_geometry = self.geometry()
+            self.window_mode = "windowed"
+            if self.isFullScreen():
+                self.showNormal()
+            self.hide()
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(16777215, 16777215)
+            self.clearMask()
+            self.subtitle_label.hide()
+            self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            avail = QApplication.primaryScreen().availableGeometry()
+            w = min(1240, max(860, avail.width() - 80))
+            h = min(760, max(580, avail.height() - 80))
+            x = avail.x() + (avail.width() - w) // 2
+            y = avail.y() + (avail.height() - h) // 2
+            self.setGeometry(x, y, w, h)
+            self.web_view.show()
+            self.showNormal()
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        elif normalized in {"maximized", "max", "full", "fullscreen"}:
+            if self.window_mode == "compact":
+                self._compact_geometry = self.geometry()
+            self.window_mode = "maximized"
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(16777215, 16777215)
+            self.clearMask()
+            self.subtitle_label.hide()
+            self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            screen = QApplication.primaryScreen().geometry()
+            self.setGeometry(screen)
+            self.web_view.show()
+            self.showFullScreen()
+            self.raise_()
+            self.activateWindow()
+        else:
+            was_fullscreen = self.isFullScreen() or self.window_mode == "maximized"
+            self.window_mode = "compact"
+            if was_fullscreen:
+                self.showNormal()
+            self.hide()
+            self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+            if self._compact_geometry is None:
+                screen = QApplication.primaryScreen().availableGeometry()
+                width = min(360, max(280, screen.width() - 32))
+                height = width
+                self._compact_geometry = QRect(
+                    screen.right() - width - 24,
+                    screen.bottom() - height - 48,
+                    width,
+                    height,
+                )
+            g = self._compact_geometry
+            self.setFixedSize(g.width(), g.height())
+            self.move(g.x(), g.y())
+            self.setGeometry(g)
+            self._apply_compact_shape()
+            self.web_view.show()
+            self.subtitle_label.show()
+            self.subtitle_label.setGeometry(16, self.height() - 58, self.width() - 32, 50)
+            self.showNormal()
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            QTimer.singleShot(80, lambda: self.window_mode == "compact" and (self.setMinimumSize(220, 220), self.setMaximumSize(16777215, 16777215), self._apply_compact_shape()))
+        self._run_web_state()
+
+    def mousePressEvent(self, event) -> None:
+        if self.window_mode == "compact" and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._dragging = False
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self.window_mode == "compact" and self._drag_offset and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            self._dragging = True
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self.window_mode == "compact" and event.button() == Qt.MouseButton.LeftButton:
+            if not self._dragging:
+                self._on_orb_clicked()
+            self._drag_offset = QPoint(0, 0)
+            self._dragging = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._set_window_mode("compact" if self.window_mode == "maximized" else "maximized")
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def _on_orb_clicked(self) -> None:
+        if not self.agent:
+            return
+        if getattr(self.agent, "is_speaking", False):
+            self._interrupt()
+        else:
+            self._toggle_mute()
+
+    def _prompt_text_command(self) -> None:
         text, ok = QInputDialog.getText(
-            self, "VICTOR Command", "Enter message or command for VICTOR:",
-            QLineEdit.Normal, ""
+            self,
+            "VICTOR Command",
+            "Enter message or command for VICTOR:",
+            QLineEdit.EchoMode.Normal,
+            "",
         )
-        if ok and text.strip() and self.agent:
-            self.agent.send_text(text.strip())
+        if ok and text.strip():
+            self._send_text(text.strip())
 
-    def contextMenuEvent(self, event):
-        """Right-click menu for quick actions."""
+    def contextMenuEvent(self, event) -> None:
+        if self.window_mode != "compact":
+            return super().contextMenuEvent(event)
         menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #0b0e14;
-                color: #00f0ff;
-                border: 1px solid #00f0ff;
-                border-radius: 8px;
-                padding: 5px;
-            }
-            QMenu::item {
-                padding: 6px 24px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #00f0ff;
-                color: #000000;
-            }
-        """)
-
-        cmd_act = QAction("💬 Send Command...", self)
-        cmd_act.triggered.connect(self._prompt_text_command)
-        menu.addAction(cmd_act)
-
+        menu.setStyleSheet(
+            "QMenu { background: #0b0e14; color: #00f0ff; border: 1px solid #00f0ff; }"
+            "QMenu::item { padding: 6px 24px; }"
+            "QMenu::item:selected { background: #00f0ff; color: #000; }"
+        )
+        command = QAction("Send Command…", self)
+        command.triggered.connect(self._prompt_text_command)
+        menu.addAction(command)
         menu.addSeparator()
-
-        mute_text = "Unmute Mic" if (self.agent and self.agent.is_muted) else "Mute Mic"
-        mute_act = QAction(mute_text, self)
-        mute_act.triggered.connect(self._on_orb_clicked)
-        menu.addAction(mute_act)
-
-        hide_act = QAction("Hide to Tray", self)
-        hide_act.triggered.connect(self.hide_to_background)
-        menu.addAction(hide_act)
-
+        mute = QAction("Unmute Mic" if getattr(self.agent, "is_muted", False) else "Mute Mic", self)
+        mute.triggered.connect(self._toggle_mute)
+        menu.addAction(mute)
+        hide = QAction("Hide to Tray", self)
+        hide.triggered.connect(self.hide_to_background)
+        menu.addAction(hide)
         menu.addSeparator()
-
-        exit_act = QAction("Shutdown VICTOR", self)
-        exit_act.triggered.connect(self._quit)
-        menu.addAction(exit_act)
-
+        quit_action = QAction("Shutdown VICTOR", self)
+        quit_action.triggered.connect(self._quit)
+        menu.addAction(quit_action)
         menu.exec(event.globalPos())
 
-    def _setup_system_tray(self):
+    def eventFilter(self, watched, event) -> bool:
+        """Handle global window keys, then move only the compact circular window."""
+        if event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key_Escape:
+                self.hide_to_background()
+                event.accept()
+                return True
+            if event.key() == Qt.Key_F11:
+                self._set_window_mode("compact" if self.window_mode == "maximized" else "maximized")
+                event.accept()
+                return True
+        if not any(watched is widget for widget in self._drag_widgets) or self.window_mode != "compact":
+            return super().eventFilter(watched, event)
+
+        # The compact preview has one small OPEN control at bottom center.
+        # Let that DOM control receive its click instead of treating it as a native drag gesture.
+        if event.type() in {
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseButtonDblClick,
+        }:
+            try:
+                point = self.web_view.mapFromGlobal(event.globalPosition().toPoint())
+                if (point.y() >= self.web_view.height() - 95 and abs(point.x() - self.web_view.width() // 2) <= 80) or (point.x() >= self.web_view.width() - 140 and point.y() <= 84):
+                    return super().eventFilter(watched, event)
+            except Exception:
+                pass
+
+        event_type = event.type()
+        if event_type == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._dragging = True
+            event.accept()
+            return True
+        if event_type == QEvent.Type.MouseMove and self._dragging:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return True
+        if event_type == QEvent.Type.MouseButtonRelease and self._dragging:
+            self._dragging = False
+            event.accept()
+            return True
+        if event_type == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self._set_window_mode("compact" if self.window_mode == "maximized" else "maximized")
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
+
+    def _apply_compact_shape(self) -> None:
+        """Apply a smooth circular boundary in compact mode so Victor is a perfect, non-bounded floating orb without any square box."""
+        if self.window_mode == "compact":
+            size = min(self.width(), self.height())
+            x = (self.width() - size) // 2
+            y = (self.height() - size) // 2
+            self.setMask(QRegion(x, y, size, size, QRegion.RegionType.Ellipse))
+        else:
+            self.clearMask()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_compact_shape()
+        if hasattr(self, "subtitle_label") and self.window_mode == "compact":
+            self.subtitle_label.setGeometry(16, self.height() - 58, self.width() - 32, 50)
+
+    def _setup_system_tray(self) -> None:
         self.tray_icon = QSystemTrayIcon(self)
-        icon = QApplication.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
-        self.tray_icon.setIcon(icon)
-        
+        icon_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "interface", "web", "assets", "victor_icon.png")
+        if os.path.exists(icon_path):
+            from PySide6.QtGui import QIcon
+            self.tray_icon.setIcon(QIcon(icon_path))
+        else:
+            self.tray_icon.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
         tray_menu = QMenu()
-        show_action = QAction("Show Victor", self)
+        show_action = QAction("Show VICTOR", self)
         show_action.triggered.connect(self.show_from_background)
+        tray_menu.addAction(show_action)
+        cockpit_action = QAction("Open Tactical Cockpit HUD (F11)", self)
+        cockpit_action.triggered.connect(lambda: self._set_window_mode("maximized"))
+        tray_menu.addAction(cockpit_action)
+        compact_action = QAction("Compact Neural Energy Orb", self)
+        compact_action.triggered.connect(lambda: self._set_window_mode("compact"))
+        tray_menu.addAction(compact_action)
         hide_action = QAction("Hide to Tray", self)
         hide_action.triggered.connect(self.hide_to_background)
-        quit_action = QAction("Quit", self)
-        quit_action.triggered.connect(self._quit)
-        
-        tray_menu.addAction(show_action)
         tray_menu.addAction(hide_action)
         tray_menu.addSeparator()
+        quit_action = QAction("Quit", self)
+        quit_action.triggered.connect(self._quit)
         tray_menu.addAction(quit_action)
-        
         self.tray_icon.setContextMenu(tray_menu)
         self.tray_icon.show()
 
-    def hide_to_background(self):
+    def hide_to_background(self) -> None:
+        self.window_mode = "hidden"
         self.hide()
+        self._run_web_state()
 
-    def show_from_background(self):
+    def show_from_background(self) -> None:
+        self._set_window_mode("compact")
         self.show()
         self.activateWindow()
         self.raise_()
 
-    def _quit(self):
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_F11:
+            self._set_window_mode("compact" if self.window_mode == "maximized" else "maximized")
+            return
+        if event.key() == Qt.Key_Escape:
+            if self.window_mode == "maximized":
+                self._set_window_mode("compact")
+                return
+            self.hide_to_background()
+            return
+        super().keyPressEvent(event)
+
+    def _shutdown(self) -> None:
+        if self._stopping:
+            return
+        self._stopping = True
+        self._web_ready = False
+        self._state_timer.stop()
+        self.anim_timer.stop()
         if self.agent:
-            self.agent.stop()
+            try:
+                self.agent.stop()
+            except Exception as exc:
+                print(f"[Victor Orb] Agent shutdown error: {exc}")
+
+    def _quit(self) -> None:
+        self._shutdown()
         self.tray_icon.hide()
         QApplication.quit()
-        os._exit(0)
+
+    def _on_approve_action(self, request_id: str, persistent: bool = False) -> None:
+        try:
+            from core.permissions import ApprovalAction, PermissionManager
+            pm = (
+                getattr(self.agent, "permissions", None)
+                or getattr(self.agent, "permission_manager", None)
+                or PermissionManager()
+            )
+            action = ApprovalAction.ALWAYS_ALLOW if persistent else ApprovalAction.ALLOW_ONCE
+            pm.resolve_approval(request_id, action, reason="Approved via Web HUD")
+        except Exception as e:
+            print(f"[Victor Orb] Error resolving approval {request_id}: {e}")
+
+    def _on_reject_action(self, request_id: str, reason: str = "") -> None:
+        try:
+            from core.permissions import ApprovalAction, PermissionManager
+            pm = (
+                getattr(self.agent, "permissions", None)
+                or getattr(self.agent, "permission_manager", None)
+                or PermissionManager()
+            )
+            pm.resolve_approval(request_id, ApprovalAction.REJECT, reason=reason or "Rejected via Web HUD")
+        except Exception as e:
+            print(f"[Victor Orb] Error rejecting approval {request_id}: {e}")
+
+    def closeEvent(self, event) -> None:
+        self._quit()
+        event.accept()
 
 
-def main():
-    app = QApplication(sys.argv)
+def main(provider: str = "gemini", initial_mode: str = "maximized") -> None:
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+
+    app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    
-    window = VictorOrb()
+    app.setApplicationName("victor")
+    app.setApplicationDisplayName("VICTOR AI")
+    app.setDesktopFileName("victor.desktop")
+
+    icon_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "interface", "web", "assets", "victor_icon.png")
+    if os.path.exists(icon_path):
+        from PySide6.QtGui import QIcon
+        app.setWindowIcon(QIcon(icon_path))
+
+    pipe_name = "victor_summon_pipe"
+
+    # Try connecting to an existing running instance
+    socket = QLocalSocket()
+    socket.connectToServer(pipe_name)
+    if socket.waitForConnected(250):
+        socket.write(b"summon\n")
+        socket.waitForBytesWritten(250)
+        socket.disconnectFromServer()
+        print("[Victor] Summoned existing running instance.")
+        return
+
+    # No existing instance: start the local IPC server
+    server = QLocalServer()
+    QLocalServer.removeServer(pipe_name)
+    server.listen(pipe_name)
+
+    window = VictorOrb(provider=provider)
+    window._set_window_mode(initial_mode)
     window.show()
     window.raise_()
     window.activateWindow()
-    
+
+    def handle_new_connection() -> None:
+        client = server.nextPendingConnection()
+        if client:
+            client.waitForReadyRead(150)
+            data = bytes(client.readAll()).decode("utf-8", errors="ignore").strip()
+            if "summon" in data or not data:
+                window.show_from_background()
+            client.disconnectFromServer()
+
+    server.newConnection.connect(handle_new_connection)
     sys.exit(app.exec())
 
 

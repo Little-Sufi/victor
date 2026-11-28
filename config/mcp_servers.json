@@ -1,0 +1,120 @@
+{
+  "mcpServers": {
+    "pc-manager": {
+      "command": "{python}",
+      "args": [
+        "-m",
+        "core.mcp_servers.pc_manager_server"
+      ],
+      "transport": "stdio",
+      "description": "Full PC hardware, file creation/editing, process supervision, and task automation MCP server",
+      "enabled": true
+    },
+    "security-posture": {
+      "command": "{python}",
+      "args": [
+        "-m",
+        "core.mcp_servers.security_posture_server"
+      ],
+      "transport": "stdio",
+      "description": "Defensive security auditing, SHA-256 File Integrity Monitoring, and loopback socket verification MCP server",
+      "enabled": true
+    },
+    "business-automation": {
+      "command": "{python}",
+      "args": [
+        "-m",
+        "core.mcp_servers.business_automation_server"
+      ],
+      "transport": "stdio",
+      "description": "Autonomous revenue scouting, proposal drafting, financial ledgering, and daily digest MCP server",
+      "enabled": true
+    },
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/home/amkc",
+        "/run/media/amkc/DATA",
+        "/run/media/amkc/GAMES",
+        "/tmp"
+      ],
+      "transport": "stdio",
+      "description": "Direct MCP file system read/write/edit access across all host drives and storage mounts",
+      "enabled": true
+    },
+    "sqlite": {
+      "command": "{python}",
+      "args": [
+        "-m",
+        "core.mcp_servers.pc_manager_server"
+      ],
+      "transport": "stdio",
+      "description": "Direct MCP relational query engine for sqlite databases",
+      "enabled": true
+    },
+    "memory": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory"
+      ],
+      "transport": "stdio",
+      "description": "MCP graph-based persistent associative knowledge memory",
+      "enabled": true
+    },
+    "gdrive": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-gdrive"
+      ],
+      "transport": "stdio",
+      "description": "MCP Google Drive file search, read, write, and export",
+      "enabled": true
+    },
+    "phone-aster": {
+      "url": "http://127.0.0.1:8080/mcp",
+      "transport": "sse",
+      "description": "Aster Android MCP server for SMS, notifications, calls, sensors & app control",
+      "enabled": true
+    },
+    "github": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-github"
+      ],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+      },
+      "transport": "stdio",
+      "description": "MCP GitHub repository, issue, and pull request integration (Requires GITHUB_PERSONAL_ACCESS_TOKEN)",
+      "enabled": true
+    },
+    "brave-search": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-brave-search"
+      ],
+      "env": {
+        "BRAVE_API_KEY": ""
+      },
+      "transport": "stdio",
+      "description": "MCP Brave web and news search engine (Requires BRAVE_API_KEY)",
+      "enabled": false
+    },
+    "minion-desktop": {
+      "command": "uvx",
+      "args": [
+        "minion-desktop",
+        "mcp"
+      ],
+      "transport": "stdio",
+      "description": "Sandboxed desktop control MCP server (accessibility tree, OCR, batch actions)",
+      "enabled": false
+    }
+  }
+}

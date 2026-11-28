@@ -1,0 +1,23 @@
+{
+  "created_at": "2026-11-28 20:47:03",
+  "files": {
+    "config/victor_settings.json": {
+      "path": "/home/amkc/.gemini/antigravity/brain/810a21a0-78f0-490f-98a9-5609692bbe40/scratch/repos/victor/config/victor_settings.json",
+      "sha256": "6416676871b503ef3f16a68c674109d8ad8a45ba6ea77740ad3496835ae54084",
+      "size": 1823,
+      "recorded_at": "2026-11-28 20:47:03"
+    },
+    "config/mcp_servers.json": {
+      "path": "/home/amkc/.gemini/antigravity/brain/810a21a0-78f0-490f-98a9-5609692bbe40/scratch/repos/victor/config/mcp_servers.json",
+      "sha256": "8c03d7eb0771465ddd25a658c2d39a2b804915e9f772303b4b211bbfc65b502b",
+      "size": 3416,
+      "recorded_at": "2026-11-28 20:47:03"
+    },
+    "core/safety.py": {
+      "path": "/home/amkc/.gemini/antigravity/brain/810a21a0-78f0-490f-98a9-5609692bbe40/scratch/repos/victor/core/safety.py",
+      "sha256": "03032a757175d9e36770706ab0cf6ed214c07b8d71c5202ea5141d229497eb9a",
+      "size": 8931,
+      "recorded_at": "2026-11-28 20:47:03"
+    }
+  }
+}

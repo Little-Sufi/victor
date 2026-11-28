@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node services/victor_node_service.js",
     "test-camera": "node -e \"console.log('Testing node modules...')\"",
-    "build-web": "cd interface/web && npm run build"
+    "build-web": "cd interface/web && npm run build",
+    "check-web": "cd interface/web && npm run check"
   },
   "dependencies": {
     "@google/genai": "^2.27.0",

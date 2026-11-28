@@ -19,8 +19,21 @@ except ImportError:
     msvcrt = None
 
 try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+# Ensure project/bundle roots are first in sys.path across source and frozen builds
+IS_FROZEN = getattr(sys, "frozen", False)
+PROJECT_ROOT = os.path.dirname(sys.executable) if IS_FROZEN else os.path.dirname(os.path.abspath(__file__))
+BUNDLE_ROOT = getattr(sys, "_MEIPASS", PROJECT_ROOT) if IS_FROZEN else PROJECT_ROOT
+for _p in (PROJECT_ROOT, BUNDLE_ROOT):
+    if _p and _p not in sys.path:
+        sys.path.insert(0, _p)
+
+try:
     from dotenv import load_dotenv
-    load_dotenv()
+    load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 except ImportError:
     pass
 
@@ -52,7 +65,7 @@ class TeeLogger(object):
             return getattr(self.streams[0], attr)
         return None
 
-log_path = os.path.join(os.path.dirname(__file__), "victor_error.log")
+log_path = os.path.join(PROJECT_ROOT, "victor_error.log")
 try:
     # Use append mode so we keep execution history
     log_file = open(log_path, "a", encoding="utf-8")
@@ -100,6 +113,8 @@ def acquire_instance_lock():
         _lock_file_handle = open(lock_path, "w")
         if msvcrt:
             msvcrt.locking(_lock_file_handle.fileno(), msvcrt.LK_NBLCK, 1)
+        elif fcntl:
+            fcntl.flock(_lock_file_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         _lock_file_handle.write(str(os.getpid()))
         _lock_file_handle.flush()
         return True
@@ -114,6 +129,8 @@ def release_instance_lock():
             if msvcrt:
                 _lock_file_handle.seek(0)
                 msvcrt.locking(_lock_file_handle.fileno(), msvcrt.LK_UNLCK, 1)
+            elif fcntl:
+                fcntl.flock(_lock_file_handle.fileno(), fcntl.LOCK_UN)
         except Exception:
             pass
         try:
@@ -123,10 +140,15 @@ def release_instance_lock():
         _lock_file_handle = None
 
 
-def run_gui():
+def run_gui(provider: str = "gemini", initial_mode: str = "compact"):
     """Run with PySide6 GUI."""
+    if sys.platform.startswith("linux"):
+        if "DISPLAY" not in os.environ:
+            os.environ["DISPLAY"] = ":0"
+        if "QT_QPA_PLATFORM" not in os.environ:
+            os.environ["QT_QPA_PLATFORM"] = "xcb;wayland"
     from interface.main_window import main
-    main()
+    main(provider=provider, initial_mode=initial_mode)
 
 
 def run_cli(provider: str = "gemini"):
@@ -137,15 +159,11 @@ def run_cli(provider: str = "gemini"):
         from core.openai_agent import VictorOpenAIAgent
         agent = VictorOpenAIAgent()
         asyncio.run(agent.run())
-    elif provider == "ollama":
-        from core.ollama_agent import VictorOllamaAgent
-        agent = VictorOllamaAgent()
-        asyncio.run(agent.run())
     else:
-        # Default Tier 1: Gemini Live API
+        # Default: Gemini Live API
         from core.gemini_live import VictorLiveAgent
         print("\n" + "="*60)
-        print("   VICTOR Live - Powered by Gemini Live API (Tier 1)")
+        print("   VICTOR Live - Powered by Gemini Live API (Exclusive Tier 1)")
         print("   Press Ctrl+C to quit")
         print("="*60 + "\n")
 
@@ -158,34 +176,113 @@ def run_cli(provider: str = "gemini"):
             agent.stop_audio()
 
 
+def run_headless():
+    """Run Victor's Autonomous Free-Will Daemon without requiring display/audio GUI (ideal for servers & Android Termux)."""
+    from core.autonomous_sentinel import AutonomousSentinel
+    from core.autonomous_will import AutonomousWillEngine
+    from core.mcp_hub import MCPHub
+
+    print("\n" + "=" * 60)
+    print("   VICTOR Headless Autonomous Organism Engine")
+    print("   Press Ctrl+C to stop")
+    print("=" * 60 + "\n")
+
+    hub = MCPHub()
+    print(f"[MCPHub] Initialized {hub.get_summary().get('active_servers', 0)} active MCP servers.")
+    will = AutonomousWillEngine()
+    initial_cycle = will.run_daily_cycle()
+    print(f"[AutonomousWill] Initial cycle: {initial_cycle.get('tasks_executed', 0)} tasks executed.")
+
+    sentinel = AutonomousSentinel()
+    sentinel.start()
+    try:
+        while True:
+            time.sleep(5)
+    except KeyboardInterrupt:
+        print("\n[Victor] Stopping headless autonomous engine...")
+        sentinel.stop()
+
+
+def run_mcp_server(server_name: str):
+    """Run one of Victor's built-in stdio MCP servers directly."""
+    if server_name == "pc-manager":
+        from core.mcp_servers.pc_manager_server import run_standalone
+        run_standalone()
+    elif server_name == "security-posture":
+        from core.mcp_servers.security_posture_server import run_standalone
+        run_standalone()
+    elif server_name == "business-automation":
+        from core.mcp_servers.business_automation_server import run_standalone
+        run_standalone()
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Victor - Sovereign Autonomous AI Powerhouse")
+    parser.add_argument('--cli', action='store_true', help='Run in CLI mode')
+    parser.add_argument('--headless', action='store_true', help='Run headless autonomous free-will daemon')
+    parser.add_argument(
+        '--mcp-server',
+        choices=['pc-manager', 'security-posture', 'business-automation'],
+        default='',
+        help='Run Victor as a standalone stdio MCP server',
+    )
+    parser.add_argument('--compact', action='store_true', help='Start in compact orb mode')
+    parser.add_argument('--cockpit', '--maximized', action='store_true', dest='cockpit', help='Start directly in full Cockpit HUD mode')
+    parser.add_argument('--provider', choices=['gemini', 'openai'], default='gemini', help='Force specific provider')
+    args = parser.parse_args()
+
+    if args.mcp_server:
+        run_mcp_server(args.mcp_server)
+        return
+
+    if args.headless:
+        run_headless()
+        return
+
     from core.provider_manager import get_active_provider, get_provider_status
-    provider = get_active_provider()
+    provider = args.provider or get_active_provider()
     status = get_provider_status()
+    initial_mode = "compact" if args.compact else "maximized"
 
     # If no provider is available and user is missing all keys/services:
-    if not status["tier1_gemini"]["configured"] and not status["tier2_openai"]["configured"] and not status["tier3_ollama"]["configured"]:
+    if not status["tier1_gemini"]["configured"] and not status["tier2_openai"]["configured"]:
         from interface.api_setup import get_api_key
         new_key = get_api_key()
         if new_key:
-            with open(".env", "a") as f:
+            with open(os.path.join(PROJECT_ROOT, ".env"), "a", encoding="utf-8") as f:
                 f.write(f'\nGEMINI_API_KEY="{new_key}"\n')
             os.environ["GEMINI_API_KEY"] = new_key
             provider = "gemini"
         else:
-            print("[Victor] No Gemini/OpenAI API key configured and Ollama not running.")
+            print("[Victor] No Gemini API key configured. Please set GEMINI_API_KEY in .env.")
             sys.exit(0)
 
-    parser = argparse.ArgumentParser(description="Victor - Autonomous AI Assistant")
-    parser.add_argument('--cli', action='store_true', help='Run in CLI mode')
-    parser.add_argument('--provider', choices=['gemini', 'openai', 'ollama'], default=None, help='Force specific provider')
-
-    args = parser.parse_args()
     if args.provider:
-        provider = args.provider
+        explicit_status = {
+            "gemini": status["tier1_gemini"]["configured"],
+            "openai": status["tier2_openai"]["configured"],
+        }
+        if not explicit_status.get(args.provider, False):
+            print(f"[Victor] Requested provider '{args.provider}' is not configured or reachable.")
+            return
 
     # Check kernel lock to guarantee strictly one instance
     if not acquire_instance_lock():
+        if not args.cli:
+            try:
+                from PySide6.QtNetwork import QLocalSocket
+                from PySide6.QtCore import QCoreApplication
+                temp_app = QCoreApplication.instance() or QCoreApplication(sys.argv)
+                socket = QLocalSocket()
+                socket.connectToServer("victor_summon_pipe")
+                if socket.waitForConnected(300):
+                    socket.write(b"summon\n")
+                    socket.waitForBytesWritten(300)
+                    socket.disconnectFromServer()
+                    print("[Victor] Summoned existing running GUI instance.")
+                    return
+            except Exception:
+                pass
         print("[Victor] Another instance is already running. Exiting.")
         return
 
@@ -193,12 +290,12 @@ def main():
     atexit.register(release_instance_lock)
 
     try:
-        if args.cli or provider in ("openai", "ollama"):
+        if args.cli:
             run_cli(provider=provider)
         else:
             try:
-                run_gui()
-            except ImportError as e:
+                run_gui(provider=provider, initial_mode=initial_mode)
+            except Exception as e:
                 print(f"GUI not available: {e}")
                 print("Falling back to CLI mode...")
                 run_cli(provider=provider)

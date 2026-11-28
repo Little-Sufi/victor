@@ -1,246 +1,275 @@
 /**
- * VICTOR Gesture Recognition & Camera Vision Engine
- * Powered by MediaPipe Hands & Web Camera API
- * Provides real-time hand tracking, skeleton visualization, and gesture classification.
+ * VICTOR hand-gesture controller (MediaPipe tasks-vision HandLandmarker).
+ *
+ * The WASM/model assets load lazily from CDN on first activation, so the orb
+ * still runs when gestures are off, and every failure path leaves the camera
+ * stream stopped. Pinch hysteresis: one pinched hand spins the orb, two
+ * pinched hands zoom by spreading apart or together. Public API is unchanged
+ * from the previous controller so app.js integration is identical.
  */
+const WASM_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm";
+const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+const VISION_MODULE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/vision_bundle.mjs";
+
+// MediaPipe hand landmark indices.
+const WRIST = 0;
+const THUMB_TIP = 4;
+const INDEX_TIP = 8;
+const MIDDLE_MCP = 9;
+
+// Pinch hysteresis: thumb-index distance relative to hand size.
+const PINCH_ON = 0.32;
+const PINCH_OFF = 0.45;
+const ROTATE_SPEED = 5;
+const MAX_ROTATE_DELTA = 0.12;
+const MIN_ZOOM_DELTA = 0.008;
+const MIN_FRAME_INTERVAL = 1000 / 24;
+
+// Full-hand skeleton connections for the cyan overlay.
+const HAND_CONNECTIONS = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [0, 9], [9, 10], [10, 11], [11, 12],
+  [0, 13], [13, 14], [14, 15], [15, 16],
+  [0, 17], [17, 18], [18, 19], [19, 20],
+  [5, 9], [9, 13], [13, 17],
+];
+
+function distance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
 
 export class VictorGestureController {
   constructor(options = {}) {
     this.videoElement = options.videoElement;
     this.canvasElement = options.canvasElement;
-    this.onGesture = options.onGesture || (() => {});
+    this.onRotate = options.onRotate || (() => {});
+    this.onZoom = options.onZoom || (() => {});
     this.onStatus = options.onStatus || (() => {});
-    
-    this.hands = null;
-    this.camera = null;
+    this.onState = options.onState || (() => {});
+    this.onGesture = options.onGesture || (() => {});
+    this.vision = null;
+    this.landmarker = null;
+    this.stream = null;
+    this.rafId = 0;
     this.isActive = false;
-    this.ws = null;
-    this.lastGesture = null;
-    this.lastGestureTime = 0;
-    this.gestureCooldownMs = 1200; // Prevent spamming duplicate events
-    
-    this._connectWebSocket();
-  }
-
-  _connectWebSocket() {
-    try {
-      this.ws = new WebSocket('ws://127.0.0.1:8765');
-      this.ws.onopen = () => {
-        console.log('[VICTOR Gestures] Connected to Node IPC WebSocket.');
-      };
-      this.ws.onerror = () => {
-        // Silent fallback if Node service is not running
-      };
-      this.ws.onclose = () => {
-        // Auto-reconnect after 3s
-        setTimeout(() => this._connectWebSocket(), 3000);
-      };
-    } catch (e) {
-      // Ignore
-    }
+    this.isStarting = false;
+    this.processing = false;
+    this.lastVideoTime = -1;
+    this.lastProcessAt = 0;
+    this.startToken = 0;
+    this.handStates = new Map();
+    this.previousMode = "idle";
+    this.previousSpinGrab = null;
+    this.previousZoomDistance = null;
+    this.lastStatus = { hands: 0, mode: "idle" };
   }
 
   async start() {
-    if (this.isActive) return;
-    this.onStatus('Initializing Camera & Vision AI...');
+    if (this.isActive || this.isStarting) return;
+    if (!this.videoElement || !this.canvasElement) throw new Error("Gesture preview elements are unavailable.");
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera capture is unavailable in this WebView.");
 
+    this.isStarting = true;
+    const token = ++this.startToken;
+    this.onState("starting");
+    this.onStatus({ hands: 0, mode: "idle" });
     try {
-      // Load MediaPipe Hands
-      if (typeof window.Hands === 'undefined') {
-        await this._loadScript('./node_modules/@mediapipe/hands/hands.js');
-      }
-      if (typeof window.Camera === 'undefined') {
-        await this._loadScript('./node_modules/@mediapipe/camera_utils/camera_utils.js');
-      }
+      this.stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, facingMode: "user" }, audio: false });
+      if (token !== this.startToken) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; return; }
+      this.videoElement.srcObject = this.stream;
+      await this.videoElement.play();
+      if (token !== this.startToken) return;
 
-      this.hands = new window.Hands({
-        locateFile: (file) => `./node_modules/@mediapipe/hands/${file}`
-      });
+      await this.loadLandmarker();
+      if (token !== this.startToken) return;
 
-      this.hands.setOptions({
-        maxNumHands: 1,
-        modelComplexity: 1,
-        minDetectionConfidence: 0.65,
-        minTrackingConfidence: 0.65
-      });
-
-      this.hands.onResults((results) => this._onResults(results));
-
-      this.camera = new window.Camera(this.videoElement, {
-        onFrame: async () => {
-          if (this.isActive) {
-            await this.hands.send({ image: this.videoElement });
-          }
-        },
-        width: 640,
-        height: 480
-      });
-
-      await this.camera.start();
       this.isActive = true;
-      this.onStatus('Camera & Gesture Tracking ACTIVE');
-      console.log('[VICTOR Gestures] Vision system online.');
-    } catch (err) {
-      console.error('[VICTOR Gestures] Failed to start gesture system:', err);
-      this.onStatus('Camera access error: ' + err.message);
+      this.isStarting = false;
+      this.onState("on");
+      this.onStatus({ hands: 0, mode: "idle" });
+      this.loop();
+    } catch (error) {
+      if (token !== this.startToken) { this.cleanup(); return; }
+      this.isStarting = false;
+      this.cleanup();
+      this.onState("error");
+      throw error;
+    }
+  }
+
+  async loadLandmarker() {
+    if (!this.vision) {
+      this.vision = await import(/* @vite-ignore */ VISION_MODULE);
+    }
+    const { FilesetResolver, HandLandmarker } = this.vision;
+    const fileset = await FilesetResolver.forVisionTasks(WASM_CDN);
+    const baseOptions = { modelAssetPath: MODEL_URL, delegate: "GPU" };
+    const options = {
+      baseOptions,
+      runningMode: "VIDEO",
+      numHands: 2,
+      minHandDetectionConfidence: 0.6,
+      minHandPresenceConfidence: 0.6,
+      minTrackingConfidence: 0.6,
+    };
+    try {
+      this.landmarker = await HandLandmarker.createFromOptions(fileset, options);
+    } catch (_) {
+      // Some browsers/GPUs reject the GPU delegate — fall back to CPU.
+      this.landmarker = await HandLandmarker.createFromOptions(fileset, {
+        ...options,
+        baseOptions: { ...baseOptions, delegate: "CPU" },
+      });
     }
   }
 
   stop() {
-    if (!this.isActive) return;
-    this.isActive = false;
-    if (this.camera && typeof this.camera.stop === 'function') {
-      try { this.camera.stop(); } catch (e) {}
-    }
-    if (this.canvasElement) {
-      const ctx = this.canvasElement.getContext('2d');
-      ctx.clearRect(0, 0, this.canvasElement.width, this.canvasElement.height);
-    }
-    this.onStatus('Camera Standby');
+    this.startToken++;
+    this.cleanup();
+    this.onState("off");
+    this.emitStatus({ hands: 0, mode: "idle" });
   }
 
-  _loadScript(src) {
-    return new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = src;
-      s.onload = resolve;
-      s.onerror = reject;
-      document.head.appendChild(s);
+  cleanup() {
+    this.isActive = false;
+    this.isStarting = false;
+    cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
+    if (this.landmarker?.close) {
+      try { this.landmarker.close(); } catch (_) { /* MediaPipe may already be closed. */ }
+    }
+    this.landmarker = null;
+    this.stream?.getTracks().forEach((track) => track.stop());
+    this.stream = null;
+    if (this.videoElement) {
+      this.videoElement.pause();
+      this.videoElement.srcObject = null;
+    }
+    this.handStates.clear();
+    this.previousMode = "idle";
+    this.previousSpinGrab = null;
+    this.previousZoomDistance = null;
+    this.lastVideoTime = -1;
+    this.lastProcessAt = 0;
+    const context = this.canvasElement?.getContext("2d");
+    if (context && this.canvasElement) context.clearRect(0, 0, this.canvasElement.width, this.canvasElement.height);
+  }
+
+  loop = () => {
+    if (!this.isActive) return;
+    this.rafId = requestAnimationFrame(this.loop);
+    if (!this.landmarker || !this.videoElement || this.videoElement.readyState < 2 || this.processing) return;
+    if (this.videoElement.currentTime === this.lastVideoTime) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - this.lastProcessAt < MIN_FRAME_INTERVAL) return;
+    this.lastProcessAt = now;
+    this.lastVideoTime = this.videoElement.currentTime;
+    this.processing = true;
+    try {
+      const result = this.landmarker.detectForVideo(this.videoElement, now);
+      this.onResults(result);
+    } catch (_) {
+      // A transient detection error must not tear down the session.
+    } finally {
+      this.processing = false;
+    }
+  };
+
+  onResults(results) {
+    if (!this.isActive || !this.canvasElement) return;
+    const landmarks = results.landmarks || [];
+    const handedness = (results.handedness || []).map((h) => h?.[0]?.categoryName ?? "?");
+    const canvas = this.canvasElement;
+    const width = this.videoElement.videoWidth || 640;
+    const height = this.videoElement.videoHeight || 480;
+    // Keep the backing store tied to the camera's real frame, not its CSS size.
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (context) {
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      this.drawOverlay(context, landmarks, canvas.width, canvas.height);
+    }
+    this.processHands(landmarks, handedness);
+  }
+
+
+  processHands(landmarks, labels) {
+    const pinched = [];
+    const seen = new Set();
+    landmarks.forEach((landmark, index) => {
+      const label = labels[index] || `hand-${index}`;
+      seen.add(label);
+      const scale = distance(landmark[WRIST], landmark[MIDDLE_MCP]);
+      if (scale < 1e-6) return;
+      const pinchRatio = distance(landmark[THUMB_TIP], landmark[INDEX_TIP]) / scale;
+      // Mirrored so hand-right = screen-right from the user's perspective.
+      const raw = { x: 1 - (landmark[THUMB_TIP].x + landmark[INDEX_TIP].x) / 2, y: (landmark[THUMB_TIP].y + landmark[INDEX_TIP].y) / 2 };
+      let state = this.handStates.get(label);
+      if (!state) state = { pinching: false, grab: raw };
+      if (state.pinching && pinchRatio > PINCH_OFF) state.pinching = false;
+      else if (!state.pinching && pinchRatio < PINCH_ON) state.pinching = true;
+      state.grab = { x: state.grab.x + (raw.x - state.grab.x) * 0.4, y: state.grab.y + (raw.y - state.grab.y) * 0.4 };
+      this.handStates.set(label, state);
+      if (state.pinching) pinched.push(state.grab);
+    });
+    [...this.handStates.keys()].forEach((key) => { if (!seen.has(key)) this.handStates.delete(key); });
+    const mode = pinched.length >= 2 ? "zoom" : pinched.length === 1 ? "spin" : "idle";
+    if (mode !== this.previousMode) {
+      this.previousSpinGrab = null;
+      this.previousZoomDistance = null;
+      this.previousMode = mode;
+      this.onGesture(mode);
+    }
+    if (mode === "spin") {
+      const grab = pinched[0];
+      if (this.previousSpinGrab) {
+        const dx = grab.x - this.previousSpinGrab.x;
+        const dy = grab.y - this.previousSpinGrab.y;
+        const boundedX = Math.max(-MAX_ROTATE_DELTA, Math.min(MAX_ROTATE_DELTA, dx));
+        const boundedY = Math.max(-MAX_ROTATE_DELTA, Math.min(MAX_ROTATE_DELTA, dy));
+        if (Math.abs(boundedX) > 0.003 || Math.abs(boundedY) > 0.003) this.onRotate(boundedX * ROTATE_SPEED, boundedY * ROTATE_SPEED);
+      }
+      this.previousSpinGrab = grab;
+    } else if (mode === "zoom") {
+      const currentDistance = distance(pinched[0], pinched[1]);
+      if (this.previousZoomDistance && Math.abs(currentDistance - this.previousZoomDistance) > MIN_ZOOM_DELTA && currentDistance > 1e-4) {
+        this.onZoom(Math.min(1.1, Math.max(0.9, this.previousZoomDistance / currentDistance)));
+      }
+      this.previousZoomDistance = currentDistance;
+    }
+    this.emitStatus({ hands: landmarks.length, mode });
+  }
+
+  emitStatus(status) {
+    if (status.hands === this.lastStatus.hands && status.mode === this.lastStatus.mode) return;
+    this.lastStatus = status;
+    this.onStatus(status);
+  }
+
+  drawOverlay(context, landmarks, width, height) {
+    landmarks.forEach((landmark) => {
+      const scale = distance(landmark[WRIST], landmark[MIDDLE_MCP]);
+      const pinched = scale > 1e-6 && distance(landmark[THUMB_TIP], landmark[INDEX_TIP]) / scale < PINCH_ON;
+      context.lineWidth = pinched ? 2 : 1;
+      context.strokeStyle = pinched ? "#b9f6ff" : "rgba(34,217,238,0.6)";
+      context.shadowColor = "#22d9ee";
+      context.shadowBlur = 8;
+      HAND_CONNECTIONS.forEach(([from, to]) => {
+        context.beginPath();
+        context.moveTo((1 - landmark[from].x) * width, landmark[from].y * height);
+        context.lineTo((1 - landmark[to].x) * width, landmark[to].y * height);
+        context.stroke();
+      });
+      context.fillStyle = pinched ? "#b9f6ff" : "rgba(34,217,238,0.8)";
+      landmark.forEach((point) => {
+        context.beginPath();
+        context.arc((1 - point.x) * width, point.y * height, pinched ? 3.5 : 2, 0, Math.PI * 2);
+        context.fill();
+      });
+      context.shadowBlur = 0;
     });
   }
-
-  _onResults(results) {
-    if (!this.isActive || !this.canvasElement) return;
-
-    const canvas = this.canvasElement;
-    const ctx = canvas.getContext('2d');
-    canvas.width = this.videoElement.videoWidth || 640;
-    canvas.height = this.videoElement.videoHeight || 480;
-
-    ctx.save();
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-      const landmarks = results.multiHandLandmarks[0];
-      
-      // Draw Holographic Skeleton
-      this._drawSkeleton(ctx, landmarks, canvas.width, canvas.height);
-
-      // Classify Gesture
-      const gesture = this._classifyGesture(landmarks);
-      if (gesture) {
-        this._dispatchGesture(gesture);
-      }
-    }
-
-    ctx.restore();
-  }
-
-  _drawSkeleton(ctx, lm, w, h) {
-    const connections = [
-      [0,1],[1,2],[2,3],[3,4],        // Thumb
-      [0,5],[5,6],[6,7],[7,8],        // Index
-      [0,9],[9,10],[10,11],[11,12],   // Middle
-      [0,13],[13,14],[14,15],[15,16], // Ring
-      [0,17],[17,18],[18,19],[19,20], // Pinky
-      [5,9],[9,13],[13,17]            // Palm
-    ];
-
-    // Neon Cyan glow lines
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(0, 240, 255, 0.75)';
-    ctx.shadowColor = '#00f0ff';
-    ctx.shadowBlur = 10;
-
-    for (const [i, j] of connections) {
-      ctx.beginPath();
-      ctx.moveTo(lm[i].x * w, lm[i].y * h);
-      ctx.lineTo(lm[j].x * w, lm[j].y * h);
-      ctx.stroke();
-    }
-
-    // Glowing joints
-    ctx.fillStyle = '#ffffff';
-    for (const pt of lm) {
-      ctx.beginPath();
-      ctx.arc(pt.x * w, pt.y * h, 4, 0, 2 * Math.PI);
-      ctx.fill();
-    }
-  }
-
-  _classifyGesture(lm) {
-    // 0: Wrist, 4: Thumb, 8: Index, 12: Middle, 16: Ring, 20: Pinky
-    // Fingers extended check: tip.y < pip.y (lower Y is higher up in screen space)
-    const isIndexExtended = lm[8].y < lm[6].y;
-    const isMiddleExtended = lm[12].y < lm[10].y;
-    const isRingExtended = lm[16].y < lm[14].y;
-    const isPinkyExtended = lm[20].y < lm[18].y;
-    const isThumbExtended = lm[4].y < lm[2].y;
-
-    // Distance between thumb tip and index tip
-    const pinchDist = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
-
-    // 1. PINCH (Thumb tip touches Index tip)
-    if (pinchDist < 0.06) {
-      return { name: 'pinch', label: '🤏 Pinch (Click)', confidence: 0.95 };
-    }
-
-    // 2. OPEN PALM / WAVE (All 5 extended)
-    if (isThumbExtended && isIndexExtended && isMiddleExtended && isRingExtended && isPinkyExtended) {
-      return { name: 'open_palm', label: '🖐️ Open Hand (Wake / Listen)', confidence: 0.92 };
-    }
-
-    // 3. FIST (All 4 curled)
-    if (!isIndexExtended && !isMiddleExtended && !isRingExtended && !isPinkyExtended) {
-      if (isThumbExtended) {
-        // 4. THUMBS UP
-        return { name: 'thumbs_up', label: '👍 Thumbs Up (Acknowledge)', confidence: 0.94 };
-      }
-      return { name: 'fist', label: '✊ Closed Fist (Mute / Stop)', confidence: 0.90 };
-    }
-
-    // 5. PEACE / VICTORY (Index and Middle extended, Ring and Pinky curled)
-    if (isIndexExtended && isMiddleExtended && !isRingExtended && !isPinkyExtended) {
-      return { name: 'victory', label: '✌️ Victory (Screenshot)', confidence: 0.92 };
-    }
-
-    // 6. POINTING (Index only extended)
-    if (isIndexExtended && !isMiddleExtended && !isRingExtended && !isPinkyExtended) {
-      return { 
-        name: 'point', 
-        label: '☝️ Pointing (Navigate)', 
-        x: lm[8].x, 
-        y: lm[8].y, 
-        confidence: 0.88 
-      };
-    }
-
-    return null;
-  }
-
-  _dispatchGesture(gesture) {
-    const now = Date.now();
-    if (this.lastGesture === gesture.name && (now - this.lastGestureTime) < this.gestureCooldownMs) {
-      return;
-    }
-
-    this.lastGesture = gesture.name;
-    this.lastGestureTime = now;
-
-    // Trigger local UI callback
-    this.onGesture(gesture);
-
-    // Forward to WebSocket if connected
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({
-        type: 'gesture',
-        gesture: gesture.name,
-        label: gesture.label,
-        x: gesture.x || null,
-        y: gesture.y || null,
-        confidence: gesture.confidence,
-        timestamp: now
-      }));
-    }
-  }
 }
+

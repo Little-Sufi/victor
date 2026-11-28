@@ -1,0 +1,49 @@
+name: Build Multi-Platform Releases (Windows, Linux, Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          python -m pip install --upgrade pip pyinstaller
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+          pwsh -File packaging/windows/build_windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victor-windows-x64
+          path: dist/windows/victor.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          chmod +x packaging/linux/build_linux.sh
+          ./packaging/linux/build_linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victor-linux-x64
+          path: dist/linux/victor
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - run: echo "Android companion Gradle project staged at packaging/android/VictorCompanion"

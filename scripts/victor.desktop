@@ -1,0 +1,30 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=VICTOR AI
+GenericName=Autonomous AI System Assistant
+Comment=Virtual Intelligence Created To Outsmart Reality - Autonomous Executive HUD & System Controller
+Exec=/home/amkc/.local/bin/victor %u
+Icon=victor
+Terminal=false
+Categories=Utility;System;Development;Science;ArtificialIntelligence;
+StartupWMClass=victor
+StartupNotify=true
+MimeType=x-scheme-handler/victor;
+Actions=Cockpit;Compact;CLI;FixNTFS;
+
+[Desktop Action Cockpit]
+Name=Open Tactical Cockpit HUD
+Exec=/home/amkc/.local/bin/victor --cockpit
+
+[Desktop Action Compact]
+Name=Open Solar System HUD Orb
+Exec=/home/amkc/.local/bin/victor
+
+[Desktop Action CLI]
+Name=Launch Interactive Terminal CLI
+Exec=/home/amkc/.local/bin/victor --cli
+
+[Desktop Action FixNTFS]
+Name=Repair NTFS Secondary Drives
+Exec=/home/amkc/victor/scripts/fix_ntfs_mounts.sh

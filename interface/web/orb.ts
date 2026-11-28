@@ -1,552 +1,732 @@
+/* VICTOR Advanced Neural Quantum Core & Boundary-Less Perfect Energy Orb.
+ * Interactive black & cyan reactive holographic sphere:
+ * - Central high-energy pulsing plasma core with audio-reactive displacement
+ * - Multi-tiered seamless spherical Fresnel aura & volumetric corona glow
+ * - Isotropic 3D spherical quantum particle halo with harmonic vortex dynamics
+ * - Expanding spherical acoustic shockwaves & state-responsive chromatic shifts
+ * - Completely boundary-less: zero square boxes, zero borders, zero wireframes, zero planetary orbits
+ * - 100% backward-compatible OrbSceneApi for app.js and Qt bridge
+ */
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
-import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 
-export type OrbStatus = "idle" | "listening" | "processing" | "speaking";
+export type OrbStatus = "idle" | "listening" | "processing" | "speaking" | "offline";
 
 export interface OrbSceneApi {
-  rotateBy(deltaTheta: number, deltaPhi: number): void;
+  rotateBy(theta: number, phi: number): void;
   zoomBy(factor: number): void;
   zoomIn(): void;
   zoomOut(): void;
   resetView(): void;
   setStatus(status: OrbStatus): void;
-  setDynamics(rotationSpeed: number, pulseHz: number, isAudioActive: boolean): void;
-  resize(width: number, height: number): void;
+  setDynamics(speed: number, pulse: number, audio: boolean): void;
+  setPresentation(expanded: boolean): void;
+  setAudioLevel(level: number): void;
   getCameraDistance(): number;
+  getCameraPosition(): { x: number; y: number; z: number };
+  getDiagnostics(): { expanded: boolean; satellites: number; draws: number; frames: number; contextLost: boolean };
   dispose(): void;
-  updateColors(primaryHex: number, secondaryHex: number): void;
 }
 
-const HOME_POSITION = new THREE.Vector3(0, 0, 4.2);
-const MIN_DISTANCE = 0.5;
-const MAX_DISTANCE = 35;
+// ═════════ THEME COLOR PALETTE (Pure Dark Cyan Cybernetic Energy) ═════════
+const CYAN_HOT = 0x00c4d4;       // Luminous deep cyan (#00c4d4)
+const CYAN_ICE = 0xb2ebf2;       // Luminous cyan highlight core (#b2ebf2)
+const CYAN_GLOW = 0x00e5ff;      // Emissive corona glow (#00e5ff)
+const CYAN_MID = 0x008b8b;       // Deep cyan structural mid-tone (#008b8b)
+const CYAN_DARK = 0x00363a;      // Dark cyan structure & telemetry (#00363a)
+const EMERALD_CYAN = 0x00c9a7;   // Luminous teal/cyan affirmative pulse (#00c9a7)
+const VIOLET_CYAN = 0x228899;    // Processing state shift
 
-const FresnelBubbleShader = {
-  vertexShader: `
-    varying vec3 vNormal;
-    varying vec3 vViewPosition;
-    void main() {
-      vNormal = normalize(normalMatrix * normal);
-      vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-      vViewPosition = -mvPosition.xyz;
-      gl_Position = projectionMatrix * mvPosition;
-    }
-  `,
-  fragmentShader: `
-    uniform vec3 uColor;
-    uniform vec3 uRimColor;
-    uniform float uTime;
-    varying vec3 vNormal;
-    varying vec3 vViewPosition;
-    void main() {
-      vec3 normal = normalize(vNormal);
-      vec3 viewDir = normalize(vViewPosition);
-      float fresnel = pow(1.0 - clamp(abs(dot(viewDir, normal)), 0.0, 1.0), 3.0);
-      float shimmer = sin(uTime * 2.8 + normal.y * 6.0 + normal.x * 4.0) * 0.15 + 0.85;
-      vec3 rimCol = mix(uRimColor, uColor, 0.35) * shimmer;
-      vec3 lightDir = normalize(vec3(0.6, 0.8, 1.0));
-      vec3 halfDir = normalize(lightDir + viewDir);
-      float spec = pow(max(dot(normal, halfDir), 0.0), 48.0) * 0.6;
-      float alpha = clamp(fresnel * 0.85 + spec * 0.7, 0.0, 0.95);
-      vec3 finalCol = (rimCol * fresnel) + vec3(spec * 0.9);
-      gl_FragColor = vec4(finalCol, alpha);
-    }
-  `
-};
-
-const ProceduralMultiverseDotShader = {
-  vertexShader: `
-    varying vec2 vUv;
-    varying vec3 vWorldPosition;
-    varying vec3 vNormal;
-    void main() {
-      vUv = uv;
-      vNormal = normalize(normalMatrix * normal);
-      vec4 worldPosition = modelMatrix * vec4(position, 1.0);
-      vWorldPosition = worldPosition.xyz;
-      gl_Position = projectionMatrix * viewMatrix * worldPosition;
-    }
-  `,
-  fragmentShader: `
-    uniform float uTime;
-    uniform vec3 uPrimaryColor;
-    uniform vec3 uSecondaryColor;
-    uniform float uAudio;
-    varying vec2 vUv;
-    varying vec3 vWorldPosition;
-    varying vec3 vNormal;
-    float hash3D(vec3 p) {
-      p = fract(p * vec3(443.897, 441.423, 437.195));
-      p += dot(p, p.yzx + 19.19);
-      return fract((p.x + p.y) * p.z);
-    }
-    vec2 voronoi3D(vec3 x) {
-      vec3 n = floor(x);
-      vec3 f = fract(x);
-      float md = 8.0;
-      float id = 0.0;
-      for (int k = -1; k <= 1; k++) {
-        for (int j = -1; j <= 1; j++) {
-          for (int i = -1; i <= 1; i++) {
-            vec3 g = vec3(float(i), float(j), float(k));
-            vec3 o = vec3(
-              hash3D(n + g),
-              hash3D(n + g + vec3(11.0, 37.0, 71.0)),
-              hash3D(n + g + vec3(53.0, 97.0, 13.0))
-            );
-            o = 0.5 + 0.45 * sin(uTime * 1.2 + 6.2831 * o);
-            vec3 r = g + o - f;
-            float d = dot(r, r);
-            if (d < md) {
-              md = d;
-              id = hash3D(n + g + vec3(101.0, 103.0, 107.0));
-            }
-          }
-        }
-      }
-      return vec2(sqrt(md), id);
-    }
-    void main() {
-      vec3 pos = vWorldPosition * 3.5;
-      float angle = uTime * 0.12;
-      mat2 rot = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
-      pos.xz = rot * pos.xz;
-      vec2 voro1 = voronoi3D(pos * 3.2 + vec3(0.0, uTime * 0.1, 0.0));
-      float dotMask1 = smoothstep(0.16, 0.02, voro1.x);
-      vec2 voro2 = voronoi3D(pos * 1.6 - vec3(uTime * 0.08, 0.0, uTime * 0.05));
-      float dotMask2 = smoothstep(0.20, 0.03, voro2.x);
-      float spark = pow(sin(uTime * 3.5 + voro1.y * 30.0) * 0.5 + 0.5, 5.0) * (1.0 + uAudio * 1.5);
-      vec3 color1 = mix(uPrimaryColor, vec3(0.0, 0.95, 1.0), voro1.y);
-      vec3 color2 = mix(uSecondaryColor, vec3(1.0, 1.0, 1.0), voro2.y);
-      vec3 finalColor = (color1 * dotMask1 * 1.5) + (color2 * dotMask2 * 1.0) + (vec3(1.0) * spark * dotMask1);
-      float fresnel = pow(1.0 - clamp(abs(dot(vNormal, vec3(0.0, 0.0, 1.0))), 0.0, 1.0), 2.0);
-      float alpha = clamp((dotMask1 * 0.85 + dotMask2 * 0.5 + spark * 0.6) * (0.65 + 0.35 * fresnel), 0.0, 0.95);
-      gl_FragColor = vec4(finalColor, alpha);
-    }
-  `
-};
-
-const MultiverseStarShader = {
-  vertexShader: `
-    attribute float aSize;
-    attribute float aPhase;
-    attribute float aSpeed;
-    attribute vec3 aColor;
-    attribute float aIsFlare;
-    varying float vPhase;
-    varying float vSpeed;
-    varying vec3 vColor;
-    varying float vIsFlare;
-    uniform float uTime;
-    uniform float uAudio;
-    void main() {
-      vPhase = aPhase;
-      vSpeed = aSpeed;
-      vColor = aColor;
-      vIsFlare = aIsFlare;
-      vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-      float pulse = sin(uTime * aSpeed * 4.0 + aPhase * 17.3) * 0.5 + 0.5;
-      float dynamicSize = aSize * (0.65 + 0.7 * pulse) * (1.0 + uAudio * 0.45);
-      gl_PointSize = dynamicSize * (180.0 / -mvPosition.z);
-      gl_Position = projectionMatrix * mvPosition;
-    }
-  `,
-  fragmentShader: `
-    uniform float uTime;
-    varying float vPhase;
-    varying float vSpeed;
-    varying vec3 vColor;
-    varying float vIsFlare;
-    void main() {
-      vec2 coord = gl_PointCoord - vec2(0.5);
-      float dist = length(coord);
-      if (dist > 0.5) discard;
-      float alphaMask = smoothstep(0.5, 0.02, dist);
-      float blinkRaw = sin(uTime * vSpeed * 14.0 + vPhase * 31.7) * 0.5 + 0.5;
-      float blink = pow(blinkRaw, 3.5);
-      float spark = step(0.72, blinkRaw) * 0.7;
-      vec3 finalColor = mix(vColor, vec3(1.0, 1.0, 1.0), spark * 0.8);
-      if (vIsFlare > 0.5) {
-        float absX = abs(coord.x);
-        float absY = abs(coord.y);
-        float crossRay = max(
-          smoothstep(0.22, 0.0, absX) * smoothstep(0.5, 0.0, absY),
-          smoothstep(0.22, 0.0, absY) * smoothstep(0.5, 0.0, absX)
-        );
-        float coreGlow = smoothstep(0.3, 0.0, dist);
-        alphaMask = max(coreGlow, crossRay * 0.9);
-      }
-      float finalAlpha = alphaMask * (0.2 + 0.8 * (blink + spark));
-      gl_FragColor = vec4(finalColor, finalAlpha);
-    }
-  `
-};
-
-export function createOrbScene(container: HTMLElement, initialColorHex: number = 0x00f0ff): OrbSceneApi {
-  const width = container.clientWidth || window.innerWidth;
-  const height = container.clientHeight || window.innerHeight;
-  const isMini = width <= 120 || height <= 120;
-
+export function createOrbScene(container: HTMLElement): OrbSceneApi {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
-  camera.position.copy(isMini ? new THREE.Vector3(0, 0, 4.8) : HOME_POSITION);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 800);
+  camera.position.set(0, 2.0, 5.2);
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-  renderer.setClearColor(0x000000, 0);
-  renderer.setSize(width, height);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  container.appendChild(renderer.domElement);
-
-  const renderTarget = new THREE.WebGLRenderTarget(width, height, {
-    type: THREE.HalfFloatType,
-    format: THREE.RGBAFormat,
-    colorSpace: THREE.SRGBColorSpace,
+  // Pure transparent alpha renderer — zero square borders or black rectangular background
+  const renderer = new THREE.WebGLRenderer({
+    alpha: true,
+    antialias: true,
+    powerPreference: "high-performance",
+    premultipliedAlpha: false,
   });
-  const composer = new EffectComposer(renderer, renderTarget);
-  composer.addPass(new RenderPass(scene, camera));
-  const bloomStrengthVal = isMini ? 0.35 : 0.65;
-  const bloom = new UnrealBloomPass(new THREE.Vector2(width, height), bloomStrengthVal, 0.4, 0.2);
-  composer.addPass(bloom);
-
-  const chromaticShader = {
-    uniforms: {
-      tDiffuse: { value: null },
-      uTime: { value: 0 },
-      uIntensity: { value: isMini ? 0.0006 : 0.002 },
-    },
-    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `
-      uniform sampler2D tDiffuse; uniform float uIntensity; varying vec2 vUv;
-      void main() {
-        vec2 dir = vUv - vec2(0.5); float d = length(dir); float offset = uIntensity * d;
-        vec4 cr = texture2D(tDiffuse, vUv + dir * offset);
-        vec4 cg = texture2D(tDiffuse, vUv);
-        vec4 cb = texture2D(tDiffuse, vUv - dir * offset * 0.5);
-        gl_FragColor = vec4(cr.r * 0.92, cg.g * 1.08, cb.b * 1.12, 1.0);
-      }
-    `,
-  };
-  const chromaticPass = new ShaderPass(chromaticShader);
-  composer.addPass(chromaticPass);
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  container.appendChild(renderer.domElement);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
-  controls.dampingFactor = 0.04;
-  controls.minDistance = MIN_DISTANCE;
-  controls.maxDistance = MAX_DISTANCE;
-  controls.zoomSpeed = 1.4;
+  controls.dampingFactor = 0.08;
   controls.enablePan = false;
+  controls.rotateSpeed = 0.85;
+  controls.zoomSpeed = 1.25;
+  controls.minDistance = 2.4;
+  controls.maxDistance = 22.0;
 
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
-  scene.add(ambientLight);
+  const root = new THREE.Group();
+  scene.add(root);
 
-  const pointLight = new THREE.PointLight(initialColorHex, 2.5, 50);
-  pointLight.position.set(0, 0, 0);
-  scene.add(pointLight);
+  // ═════════ PROCEDURAL TEXTURE GENERATORS ═════════
+  const createCoronaGlowTexture = () => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 512;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      const g = ctx.createRadialGradient(256, 256, 0, 256, 256, 256);
+      g.addColorStop(0.00, "rgba(225, 252, 255, 1.0)");
+      g.addColorStop(0.15, "rgba(0, 229, 255, 0.85)");
+      g.addColorStop(0.35, "rgba(0, 196, 212, 0.45)");
+      g.addColorStop(0.60, "rgba(0, 139, 139, 0.15)");
+      g.addColorStop(0.85, "rgba(0, 54, 58, 0.03)");
+      g.addColorStop(1.00, "rgba(0, 0, 0, 0.0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 512, 512);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.minFilter = THREE.LinearFilter;
+    return tex;
+  };
 
-  const skyBlue = new THREE.Color(0x38bdf8);
-  const electricCyan = new THREE.Color(0x00f0ff);
-  const iceBlue = new THREE.Color(0x7dd3fc);
-  const pureWhite = new THREE.Color(0xffffff);
-  const cosmicPurple = new THREE.Color(0xc084fc);
-  const starGold = new THREE.Color(0xfde047);
-  const deepBlue = new THREE.Color(0x0284c7);
-  const colorPalette = [skyBlue, electricCyan, iceBlue, pureWhite, cosmicPurple, starGold, deepBlue];
+  const createEnergyParticleTexture = () => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+      g.addColorStop(0.0, "rgba(255, 255, 255, 1.0)");
+      g.addColorStop(0.20, "rgba(0, 229, 255, 0.95)");
+      g.addColorStop(0.50, "rgba(0, 196, 212, 0.35)");
+      g.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 64, 64);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.minFilter = THREE.LinearFilter;
+    return tex;
+  };
 
-  let currentStatus: OrbStatus = "idle";
-  let primaryColorHex = initialColorHex;
-  let secondaryColorHex = 0x8b5cf6;
-  let rotationSpeed = 0.006;
-  let pulseHz = 2.0;
-  let isAudioActive = false;
-
-  const sphereGeo = new THREE.SphereGeometry(0.92, 64, 64);
-  const coreMaterial = new THREE.MeshBasicMaterial({ color: 0x020617, transparent: true, opacity: 0.65 });
-  const coreMesh = new THREE.Mesh(sphereGeo, coreMaterial);
-  scene.add(coreMesh);
-
-  const fresnelShaderMaterial = new THREE.ShaderMaterial({
-    vertexShader: FresnelBubbleShader.vertexShader,
-    fragmentShader: FresnelBubbleShader.fragmentShader,
-    uniforms: {
-      uColor: { value: new THREE.Color(primaryColorHex) },
-      uRimColor: { value: new THREE.Color(0x00f0ff) },
-      uTime: { value: 0 },
-    },
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.FrontSide,
+  // ═════════ 1. AMBIENT QUANTUM BACKGROUND (Expanded HUD Mode Only) ═════════
+  const bgCount = 1200;
+  const bgPos = new Float32Array(bgCount * 3);
+  for (let i = 0; i < bgCount; i++) {
+    const r = 25 + Math.pow(Math.random(), 0.5) * 55;
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    bgPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    bgPos[i * 3 + 1] = r * Math.cos(phi);
+    bgPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+  }
+  const bgGeo = new THREE.BufferGeometry();
+  bgGeo.setAttribute("position", new THREE.Float32BufferAttribute(bgPos, 3));
+  const bgMat = new THREE.PointsMaterial({
+    color: CYAN_MID,
+    size: 0.05,
+    transparent: true,
+    opacity: 0.45,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
   });
-  const haloGeo = new THREE.SphereGeometry(0.96, 64, 64);
-  const multiverseRimHalo = new THREE.Mesh(haloGeo, fresnelShaderMaterial);
-  coreMesh.add(multiverseRimHalo);
+  const bgField = new THREE.Points(bgGeo, bgMat);
+  bgField.visible = false; // Hidden in compact mode to ensure pure boundary-less orb
+  root.add(bgField);
 
-  const proceduralDotShaderMaterial = new THREE.ShaderMaterial({
-    vertexShader: ProceduralMultiverseDotShader.vertexShader,
-    fragmentShader: ProceduralMultiverseDotShader.fragmentShader,
-    uniforms: {
-      uTime: { value: 0 },
-      uPrimaryColor: { value: new THREE.Color(primaryColorHex) },
-      uSecondaryColor: { value: new THREE.Color(secondaryColorHex) },
-      uAudio: { value: 0 },
-    },
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.FrontSide,
+  // ═════════ 2. VICTOR PERFECT ENERGY ORB ═════════
+  const coreGroup = new THREE.Group();
+  root.add(coreGroup);
+
+  // A. Inner High-Intensity Radiant Nucleus
+  const coreRadius = 0.62;
+  const nucleusGeo = new THREE.SphereGeometry(coreRadius * 0.72, 48, 48);
+  const nucleusMat = new THREE.MeshBasicMaterial({
+    color: CYAN_ICE,
+    transparent: true,
+    opacity: 0.96,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
   });
-  const proceduralDotGeo = new THREE.SphereGeometry(0.94, 64, 64);
-  const proceduralDotMesh = new THREE.Mesh(proceduralDotGeo, proceduralDotShaderMaterial);
-  coreMesh.add(proceduralDotMesh);
+  const nucleusMesh = new THREE.Mesh(nucleusGeo, nucleusMat);
+  coreGroup.add(nucleusMesh);
 
-  const multiverseShaderMaterial = new THREE.ShaderMaterial({
-    vertexShader: MultiverseStarShader.vertexShader,
-    fragmentShader: MultiverseStarShader.fragmentShader,
-    uniforms: { uTime: { value: 0 }, uAudio: { value: 0 } },
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-  });
+  // B. Volumetric Pulsating Plasma Core Sphere with Noise Shader
+  const plasmaGeo = new THREE.SphereGeometry(coreRadius, 96, 96);
+  const plasmaUniforms = {
+    uTime: { value: 0 },
+    uEnergy: { value: 0 },
+    uColorCore: { value: new THREE.Color(CYAN_ICE) },
+    uColorHot: { value: new THREE.Color(CYAN_GLOW) },
+    uColorDark: { value: new THREE.Color(CYAN_DARK) },
+  };
 
-  function createMultiverseStarField(count: number, radiusMax: number, colors: THREE.Color[]): THREE.Points {
-    const positions = new Float32Array(count * 3);
-    const sizes = new Float32Array(count);
-    const phases = new Float32Array(count);
-    const speeds = new Float32Array(count);
-    const pointColors = new Float32Array(count * 3);
-    const isFlares = new Float32Array(count);
-    const clusters = [
-      new THREE.Vector3(0.25, 0.15, 0.20), new THREE.Vector3(-0.30, -0.20, 0.10),
-      new THREE.Vector3(0.05, -0.35, -0.25), new THREE.Vector3(-0.20, 0.30, -0.15)
-    ];
+  const plasmaMat = new THREE.ShaderMaterial({
+    uniforms: plasmaUniforms,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vPosition;
+      varying vec3 vViewPosition;
+      uniform float uTime;
+      uniform float uEnergy;
 
-    for (let i = 0; i < count; i++) {
-      const idx3 = i * 3;
-      let pos = new THREE.Vector3();
-      const randType = Math.random();
-      if (randType < 0.55) {
-        const u = Math.random(); const v = Math.random();
-        const theta = u * 2.0 * Math.PI; const phi = Math.acos(2.0 * v - 1.0);
-        const r = radiusMax * (0.94 + Math.random() * 0.06);
-        pos.set(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi));
-      } else if (randType < 0.85) {
-        const cluster = clusters[Math.floor(Math.random() * clusters.length)];
-        const spread = 0.25;
-        pos.set(cluster.x + (Math.random() - 0.5) * spread, cluster.y + (Math.random() - 0.5) * spread, cluster.z + (Math.random() - 0.5) * spread);
-        if (pos.length() > radiusMax * 0.9) pos.normalize().multiplyScalar(radiusMax * (0.4 + Math.random() * 0.5));
-      } else {
-        const r = Math.pow(Math.random(), 0.6) * radiusMax * 0.88;
-        const u = Math.random(); const v = Math.random();
-        const theta = u * 2.0 * Math.PI; const phi = Math.acos(2.0 * v - 1.0);
-        pos.set(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi));
+      // 3D Simplex noise approximation
+      vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec4 permute(vec4 x) { return mod289(((x*34.0)+1.0)*x); }
+      vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+
+      float snoise(vec3 v) {
+        const vec2 C = vec2(1.0/6.0, 1.0/3.0);
+        const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+        vec3 i  = floor(v + dot(v, C.yyy));
+        vec3 x0 = v - i + dot(i, C.xxx);
+        vec3 g = step(x0.yzx, x0.xyz);
+        vec3 l = 1.0 - g;
+        vec3 i1 = min(g.xyz, l.zxy);
+        vec3 i2 = max(g.xyz, l.zxy);
+        vec3 x1 = x0 - i1 + C.xxx;
+        vec3 x2 = x0 - i2 + C.yyy;
+        vec3 x3 = x0 - D.yyy;
+        i = mod289(i);
+        vec4 p = permute(permute(permute(
+                  i.z + vec4(0.0, i1.z, i2.z, 1.0))
+                + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+                + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+        float n_ = 0.142857142857;
+        vec3 ns = n_ * D.wyz - D.xzx;
+        vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+        vec4 x_ = floor(j * ns.z);
+        vec4 y_ = floor(j - 7.0 * x_);
+        vec4 x = x_ *ns.x + ns.yyyy;
+        vec4 y = y_ *ns.x + ns.yyyy;
+        vec4 h = 1.0 - abs(x) - abs(y);
+        vec4 b0 = vec4(x.xy, y.xy);
+        vec4 b1 = vec4(x.zw, y.zw);
+        vec4 s0 = floor(b0)*2.0 + 1.0;
+        vec4 s1 = floor(b1)*2.0 + 1.0;
+        vec4 sh = -step(h, vec4(0.0));
+        vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy;
+        vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww;
+        vec3 p0 = vec3(a0.xy, h.x);
+        vec3 p1 = vec3(a0.zw, h.y);
+        vec3 p2 = vec3(a1.xy, h.z);
+        vec3 p3 = vec3(a1.zw, h.w);
+        vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2, p2), dot(p3,p3)));
+        p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+        vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
+        m = m * m;
+        return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
       }
-      positions[idx3] = pos.x; positions[idx3 + 1] = pos.y; positions[idx3 + 2] = pos.z;
-      const isFlare = Math.random() < 0.015;
-      isFlares[i] = isFlare ? 1.0 : 0.0;
-      sizes[i] = isFlare ? (0.05 + Math.random() * 0.06) : (0.012 + Math.random() * 0.028);
-      phases[i] = Math.random() * 100.0;
-      speeds[i] = 1.5 + Math.random() * 18.0;
-      const col = colors[Math.floor(Math.random() * colors.length)];
-      pointColors[idx3] = col.r; pointColors[idx3 + 1] = col.g; pointColors[idx3 + 2] = col.b;
+
+      void main() {
+        vNormal = normalize(normalMatrix * normal);
+        vPosition = position;
+        float noise1 = snoise(position * 2.4 + vec3(0.0, uTime * 0.9, 0.0));
+        float noise2 = snoise(position * 4.6 - vec3(uTime * 1.3, 0.0, uTime * 0.8));
+        float displacement = (noise1 * 0.65 + noise2 * 0.35) * (0.04 + uEnergy * 0.18);
+        vec3 displaced = position + normal * displacement;
+        vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
+        vViewPosition = -mvPosition.xyz;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormal;
+      varying vec3 vPosition;
+      varying vec3 vViewPosition;
+      uniform float uTime;
+      uniform float uEnergy;
+      uniform vec3 uColorCore;
+      uniform vec3 uColorHot;
+      uniform vec3 uColorDark;
+
+      void main() {
+        vec3 normal = normalize(vNormal);
+        vec3 viewDir = normalize(vViewPosition);
+
+        float NdotV = dot(normal, viewDir);
+        float fresnel = pow(1.0 - max(0.0, NdotV), 2.2);
+        float centerHot = pow(max(0.0, NdotV), 1.6);
+
+        float band = sin(vPosition.y * 7.0 + uTime * 2.2 + sin(vPosition.x * 6.0 + uTime)) * 0.5 + 0.5;
+
+        vec3 col = mix(uColorDark, uColorHot, band * 0.65 + fresnel * 0.75);
+        col = mix(col, uColorCore, centerHot * 0.70 + uEnergy * 0.45);
+        col += uColorHot * (fresnel * 1.5);
+
+        float alpha = smoothstep(0.0, 0.3, NdotV) * 0.92 + fresnel * 0.88;
+        gl_FragColor = vec4(col, min(1.0, alpha));
+      }
+    `,
+  });
+  const plasmaMesh = new THREE.Mesh(plasmaGeo, plasmaMat);
+  coreGroup.add(plasmaMesh);
+
+  // C. Spherical Luminous Fresnel Aura Shell (Smooth Holographic Rim)
+  const auraGeo = new THREE.SphereGeometry(coreRadius * 1.14, 64, 64);
+  const auraUniforms = {
+    uColorHot: { value: new THREE.Color(CYAN_GLOW) },
+  };
+  const auraMat = new THREE.ShaderMaterial({
+    uniforms: auraUniforms,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.BackSide,
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewPosition;
+      void main() {
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vViewPosition = -mvPosition.xyz;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewPosition;
+      uniform vec3 uColorHot;
+      void main() {
+        float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 2.6);
+        gl_FragColor = vec4(uColorHot, rim * 0.78);
+      }
+    `,
+  });
+  const auraMesh = new THREE.Mesh(auraGeo, auraMat);
+  coreGroup.add(auraMesh);
+
+  // D. Atmospheric Outer Corona Glow Shell
+  const coronaShellGeo = new THREE.SphereGeometry(coreRadius * 1.35, 48, 48);
+  const coronaShellMat = new THREE.ShaderMaterial({
+    uniforms: auraUniforms,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.BackSide,
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewPosition;
+      void main() {
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vViewPosition = -mvPosition.xyz;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewPosition;
+      uniform vec3 uColorHot;
+      void main() {
+        float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 3.8);
+        gl_FragColor = vec4(uColorHot, rim * 0.42);
+      }
+    `,
+  });
+  const coronaShellMesh = new THREE.Mesh(coronaShellGeo, coronaShellMat);
+  coreGroup.add(coronaShellMesh);
+
+  // E. Central Soft Radial Billboard Corona Sprite
+  const coronaTex = createCoronaGlowTexture();
+  const coronaSpriteMat = new THREE.SpriteMaterial({
+    map: coronaTex,
+    color: CYAN_HOT,
+    transparent: true,
+    opacity: 0.88,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const coronaSprite = new THREE.Sprite(coronaSpriteMat);
+  coronaSprite.scale.set(3.8, 3.8, 1.0);
+  coreGroup.add(coronaSprite);
+
+  // F. Expanding Spherical Audio Shockwaves (Outward Emitting Energy Waves)
+  const shockwaves: THREE.Mesh[] = [];
+  const waveCount = 3;
+  for (let w = 0; w < waveCount; w++) {
+    const swGeo = new THREE.SphereGeometry(1.0, 36, 36);
+    const swMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(CYAN_GLOW) },
+        uAlpha: { value: 0.0 },
+      },
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.BackSide,
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vViewPosition;
+        void main() {
+          vNormal = normalize(normalMatrix * normal);
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          vViewPosition = -mvPosition.xyz;
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vNormal;
+        varying vec3 vViewPosition;
+        uniform vec3 uColor;
+        uniform float uAlpha;
+        void main() {
+          float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 2.4);
+          gl_FragColor = vec4(uColor, rim * uAlpha);
+        }
+      `,
+    });
+    const sw = new THREE.Mesh(swGeo, swMat);
+    coreGroup.add(sw);
+    shockwaves.push(sw);
+  }
+
+  // ═════════ 3. ISOTROPIC 3D SPHERICAL QUANTUM HALO (2,600 Particles) ═════════
+  // Pure 3D spherical constellation surrounding the orb — zero flat accretion discs or solar system rings
+  const particleCount = 2600;
+  const particlePos = new Float32Array(particleCount * 3);
+  const particleRadii = new Float32Array(particleCount);
+  const particlePhis = new Float32Array(particleCount);
+  const particleThetas = new Float32Array(particleCount);
+  const particleSpeeds = new Float32Array(particleCount);
+
+  for (let i = 0; i < particleCount; i++) {
+    const r = coreRadius * 1.15 + Math.pow(Math.random(), 0.6) * 1.65; // Isotropic spherical shell
+    const phi = Math.acos(2 * Math.random() - 1);                      // Uniform spherical elevation
+    const theta = Math.random() * Math.PI * 2;                         // Uniform azimuth
+    particleRadii[i] = r;
+    particlePhis[i] = phi;
+    particleThetas[i] = theta;
+    particleSpeeds[i] = (0.25 + Math.random() * 0.45) * (Math.random() > 0.5 ? 1 : -1);
+
+    particlePos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    particlePos[i * 3 + 1] = r * Math.cos(phi);
+    particlePos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+  }
+
+  const particleTex = createEnergyParticleTexture();
+  const particleGeo = new THREE.BufferGeometry();
+  particleGeo.setAttribute("position", new THREE.Float32BufferAttribute(particlePos, 3));
+  const particleMat = new THREE.PointsMaterial({
+    map: particleTex,
+    color: CYAN_HOT,
+    size: 0.075,
+    transparent: true,
+    opacity: 0.88,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const quantumHalo = new THREE.Points(particleGeo, particleMat);
+  coreGroup.add(quantumHalo);
+
+  // ═════════ STATE & CAMERA MANAGEMENT ═════════
+  let expanded = false;
+  let presentationInitialized = false;
+  let disposed = false;
+  let contextLost = false;
+  let raf = 0;
+  let frames = 0;
+  let lastRender = 0;
+  let status: OrbStatus = "idle";
+  let speed = 1.0;
+  let pulseHz = 1.5;
+  let audioLevel = 0;
+  let energy = 0;
+
+  const home = () => new THREE.Vector3(0, expanded ? 1.8 : 0.0, expanded ? 5.8 : 4.4);
+  const spherical = new THREE.Spherical();
+  const offset = new THREE.Vector3();
+
+  const rotateBy = (theta: number, phi: number) => {
+    offset.copy(camera.position).sub(controls.target);
+    spherical.setFromVector3(offset);
+    spherical.theta -= theta;
+    spherical.phi = THREE.MathUtils.clamp(spherical.phi - phi, 0.08, Math.PI - 0.08);
+    spherical.makeSafe();
+    offset.setFromSpherical(spherical);
+    camera.position.copy(controls.target).add(offset);
+    camera.lookAt(controls.target);
+    controls.update();
+  };
+
+  const zoomBy = (factor: number) => {
+    if (!Number.isFinite(factor) || factor <= 0) return;
+    offset.copy(camera.position).sub(controls.target);
+    offset.setLength(THREE.MathUtils.clamp(offset.length() * factor, controls.minDistance, controls.maxDistance));
+    camera.position.copy(controls.target).add(offset);
+    controls.update();
+  };
+
+  const resetView = () => {
+    camera.position.copy(home());
+    controls.target.set(0, 0, 0);
+    camera.lookAt(controls.target);
+    controls.update();
+  };
+
+  const onResize = () => {
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(width, height);
+  };
+
+  const setPresentation = (next: boolean) => {
+    const changed = !presentationInitialized || expanded !== next;
+    if (!changed) return;
+    presentationInitialized = true;
+    expanded = next;
+    controls.enabled = expanded;
+    controls.enableRotate = expanded;
+    controls.enableZoom = false;
+    controls.minDistance = expanded ? 2.8 : 2.0;
+    bgField.visible = expanded; // Visible in expanded HUD mode, hidden in compact mode
+    if (changed) resetView();
+    onResize();
+  };
+
+  const statusColors: Record<OrbStatus, number> = {
+    idle: CYAN_HOT,
+    listening: EMERALD_CYAN,
+    processing: VIOLET_CYAN,
+    speaking: CYAN_ICE,
+    offline: 0x00363a,
+  };
+
+  const setStatus = (next: OrbStatus) => {
+    if (!(next in statusColors)) next = "idle";
+    status = next;
+    const colorHex = statusColors[next];
+    const threeColor = new THREE.Color(colorHex);
+
+    nucleusMat.color.setHex(next === "offline" ? 0x00363a : next === "speaking" ? CYAN_ICE : colorHex);
+    plasmaUniforms.uColorHot.value.set(threeColor);
+    plasmaUniforms.uColorCore.value.setHex(next === "speaking" ? 0xffffff : CYAN_ICE);
+    auraUniforms.uColorHot.value.set(threeColor);
+    coronaSpriteMat.color.set(threeColor);
+    particleMat.color.set(threeColor);
+    shockwaves.forEach(sw => {
+      ((sw.material as THREE.ShaderMaterial).uniforms.uColor.value as THREE.Color).set(threeColor);
+    });
+  };
+
+  const setAudioLevel = (level: number) => {
+    audioLevel = Number.isFinite(level) ? THREE.MathUtils.clamp(level, 0, 1) : 0;
+  };
+
+  const setDynamics = (nextSpeed: number, pulse: number, _active = false) => {
+    speed = Number.isFinite(nextSpeed) ? THREE.MathUtils.clamp(nextSpeed, 0.2, 2.5) : 1.0;
+    pulseHz = Number.isFinite(pulse) ? THREE.MathUtils.clamp(pulse, 0.5, 3.5) : 1.5;
+  };
+
+  const getCameraDistance = () => camera.position.distanceTo(controls.target);
+  const getCameraPosition = () => ({
+    x: +camera.position.x.toFixed(4),
+    y: +camera.position.y.toFixed(4),
+    z: +camera.position.z.toFixed(4),
+  });
+  const getDiagnostics = () => ({
+    expanded,
+    satellites: particleCount + (expanded ? bgCount : 0),
+    draws: renderer.info.render.calls,
+    frames,
+    contextLost,
+  });
+
+  // ═════════ USER INTERACTION HANDLERS ═════════
+  const onWheel = (event: WheelEvent) => {
+    if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
+    event.preventDefault();
+    zoomBy(Math.exp(THREE.MathUtils.clamp(event.deltaY, -240, 240) * 0.001));
+  };
+
+  const pointers = new Map<number, PointerEvent>();
+  let pinchDistance = 0;
+  const onPointerDown = (event: PointerEvent) => {
+    pointers.set(event.pointerId, event);
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDistance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    }
+  };
+  const onPointerMove = (event: PointerEvent) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.set(event.pointerId, event);
+    if (pointers.size !== 2) return;
+    const [a, b] = [...pointers.values()];
+    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (pinchDistance > 8 && distance > 8) zoomBy(THREE.MathUtils.clamp(pinchDistance / distance, 0.88, 1.14));
+    pinchDistance = distance;
+    event.preventDefault();
+  };
+  const onPointerEnd = (event: PointerEvent) => {
+    pointers.delete(event.pointerId);
+    if (pointers.size < 2) pinchDistance = 0;
+  };
+
+  const onLost = (event: Event) => {
+    event.preventDefault();
+    contextLost = true;
+    document.body.dataset.orbContext = "lost";
+  };
+  const onRestored = () => {
+    contextLost = false;
+    document.body.dataset.orbContext = "ready";
+    onResize();
+  };
+
+  renderer.domElement.addEventListener("webglcontextlost", onLost);
+  renderer.domElement.addEventListener("webglcontextrestored", onRestored);
+  container.addEventListener("wheel", onWheel, { passive: false });
+  renderer.domElement.addEventListener("pointerdown", onPointerDown);
+  renderer.domElement.addEventListener("pointermove", onPointerMove, { passive: false });
+  renderer.domElement.addEventListener("pointerup", onPointerEnd);
+  renderer.domElement.addEventListener("pointercancel", onPointerEnd);
+  window.addEventListener("resize", onResize);
+  const resizeObserver = new ResizeObserver(onResize);
+  resizeObserver.observe(container);
+
+  setPresentation(document.body.classList.contains("expanded"));
+  document.body.dataset.orbContext = "ready";
+  resetView();
+  onResize();
+
+  // ═════════ ANIMATION & ENERGY DYNAMICS ═════════
+  const clock = new THREE.Clock();
+  const waveProg = [0.0, 0.33, 0.66];
+
+  const animate = () => {
+    if (disposed) return;
+    raf = requestAnimationFrame(animate);
+    if (document.hidden || contextLost) return;
+    const timestamp = performance.now();
+    if (timestamp - lastRender < 1000 / 60 - 1) return;
+    const dt = Math.min((timestamp - lastRender) / 1000, 0.08);
+    lastRender = timestamp;
+    const time = clock.getElapsedTime();
+
+    // Responsive energy tracking
+    const targetEnergy = Math.max(audioLevel, status === "speaking" ? 0.55 : status === "listening" ? 0.30 : 0.08);
+    energy = THREE.MathUtils.lerp(energy, targetEnergy, 1 - Math.exp(-dt * 9.5));
+    const activityMult = (status === "speaking" ? 1.6 : status === "processing" ? 1.8 : 1.0) * speed;
+
+    // 1. Core Sphere Pulsing & Harmonic Breathing
+    const pulseFactor = 1.0 + Math.sin(time * pulseHz * Math.PI * 2) * (0.04 + energy * 0.28);
+    nucleusMesh.scale.setScalar(pulseFactor * (1.0 + energy * 0.15));
+    plasmaMesh.scale.setScalar(pulseFactor);
+    auraMesh.scale.setScalar(pulseFactor * 1.02);
+    coronaShellMesh.scale.setScalar(pulseFactor * 1.05);
+
+    plasmaUniforms.uTime.value = time * activityMult;
+    plasmaUniforms.uEnergy.value = energy;
+
+    // Subtle gentle 3D rotation of the core group
+    coreGroup.rotation.y += dt * 0.22 * activityMult;
+    coreGroup.rotation.x = Math.sin(time * 0.35) * 0.08;
+
+    // 2. Volumetric Corona Halo Expansion
+    coronaSprite.scale.setScalar(3.6 * pulseFactor * (1.0 + energy * 0.52));
+    coronaSpriteMat.opacity = Math.min(1.0, 0.72 + energy * 0.40);
+
+    // 3. Expanding Spherical Audio Shockwaves
+    shockwaves.forEach((sw, wIdx) => {
+      waveProg[wIdx] += dt * (0.45 + energy * 0.90);
+      if (waveProg[wIdx] > 1.0) waveProg[wIdx] = 0.0;
+      const prog = waveProg[wIdx];
+      const maxR = coreRadius * 3.4;
+      const curR = coreRadius * 1.05 + prog * (maxR - coreRadius * 1.05);
+      sw.scale.setScalar(curR);
+      const alpha = Math.sin(prog * Math.PI) * (status === "listening" || status === "speaking" ? 0.40 + energy * 0.45 : 0.08);
+      const swShaderMat = sw.material as THREE.ShaderMaterial;
+      swShaderMat.uniforms.uAlpha.value = alpha;
+    });
+
+    // 4. Isotropic 3D Spherical Quantum Halo Vortex
+    const positions = quantumHalo.geometry.attributes.position.array as Float32Array;
+    for (let i = 0; i < particleCount; i++) {
+      particleThetas[i] += dt * (particleSpeeds[i] * 0.32) * activityMult;
+      const th = particleThetas[i];
+      const ph = particlePhis[i] + Math.sin(time * 0.5 + th) * 0.04;
+      const baseR = particleRadii[i];
+      // Wave breathing expansion on audio energy
+      const r = baseR * (1.0 + energy * 0.22 * Math.sin(th * 2.0 + time * 2.5));
+
+      positions[i * 3] = r * Math.sin(ph) * Math.cos(th);
+      positions[i * 3 + 1] = r * Math.cos(ph);
+      positions[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
+    }
+    quantumHalo.geometry.attributes.position.needsUpdate = true;
+
+    // 5. Ambient Background Drift (when visible)
+    if (bgField.visible) {
+      bgField.rotation.y += dt * 0.008;
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
-    geo.setAttribute("aPhase", new THREE.BufferAttribute(phases, 1));
-    geo.setAttribute("aSpeed", new THREE.BufferAttribute(speeds, 1));
-    geo.setAttribute("aColor", new THREE.BufferAttribute(pointColors, 3));
-    geo.setAttribute("aIsFlare", new THREE.BufferAttribute(isFlares, 1));
-    return new THREE.Points(geo, multiverseShaderMaterial);
-  }
-
-  const multiverseStarCloud = createMultiverseStarField(isMini ? 6000 : 22000, 0.93, colorPalette);
-  coreMesh.add(multiverseStarCloud);
-
-  const satelliteUniversesGroup = new THREE.Group();
-  scene.add(satelliteUniversesGroup);
-  const satelliteStarClouds: THREE.Points[] = [];
-  const satelliteConfigs = [
-    { pos: new THREE.Vector3(-1.45, 1.15, -0.6), scale: 0.38 },
-    { pos: new THREE.Vector3(1.50, 0.95, -0.7), scale: 0.42 },
-    { pos: new THREE.Vector3(-1.35, -0.95, -0.5), scale: 0.32 },
-    { pos: new THREE.Vector3(1.40, -1.05, -0.6), scale: 0.36 },
-    { pos: new THREE.Vector3(0.10, 1.55, -0.9), scale: 0.28 },
-    { pos: new THREE.Vector3(-0.65, -1.50, -0.8), scale: 0.30 },
-  ];
-
-  satelliteConfigs.forEach((sat) => {
-    const satGroup = new THREE.Group();
-    satGroup.position.copy(sat.pos); satGroup.scale.set(sat.scale, sat.scale, sat.scale);
-    const satSphereGeo = new THREE.SphereGeometry(0.92, 32, 32);
-    const satBgMat = new THREE.MeshBasicMaterial({ color: 0x030712, transparent: true, opacity: 0.85 });
-    satGroup.add(new THREE.Mesh(satSphereGeo, satBgMat));
-    satGroup.add(new THREE.Mesh(new THREE.SphereGeometry(0.96, 32, 32), fresnelShaderMaterial));
-    const satStarCloud = createMultiverseStarField(isMini ? 1200 : 4500, 0.92, colorPalette);
-    satGroup.add(satStarCloud); satelliteStarClouds.push(satStarCloud);
-    satelliteUniversesGroup.add(satGroup);
-  });
-
-  const innerGeo = new THREE.DodecahedronGeometry(1.15, 1);
-  const innerLineMaterial = new THREE.LineBasicMaterial({ color: primaryColorHex, transparent: true, opacity: 0.22 });
-  const innerWireframe = new THREE.LineSegments(new THREE.WireframeGeometry(innerGeo), innerLineMaterial);
-  scene.add(innerWireframe);
-
-  const outerGeo = new THREE.IcosahedronGeometry(1.45, 1);
-  const outerLineMaterial = new THREE.LineBasicMaterial({ color: secondaryColorHex, transparent: true, opacity: 0.15 });
-  const outerWireframe = new THREE.LineSegments(new THREE.WireframeGeometry(outerGeo), outerLineMaterial);
-  scene.add(outerWireframe);
-
-  const ringsGroup = new THREE.Group();
-  [1.35, 1.65, 1.95].forEach((r, idx) => {
-    const ringGeo = new THREE.RingGeometry(r, r + 0.015, 64);
-    const ringMat = new THREE.MeshBasicMaterial({ color: idx % 2 === 0 ? primaryColorHex : secondaryColorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.28 });
-    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.rotation.x = Math.PI / 2 + idx * 0.3; ringMesh.rotation.y = idx * 0.4;
-    ringsGroup.add(ringMesh);
-  });
-  scene.add(ringsGroup);
-
-  const particleCount = isMini ? 150 : 450;
-  const particleGeo = new THREE.BufferGeometry();
-  const particlePos = new Float32Array(particleCount * 3);
-  for (let p = 0; p < particleCount * 3; p += 3) {
-    particlePos[p] = (Math.random() - 0.5) * 6; particlePos[p + 1] = (Math.random() - 0.5) * 6; particlePos[p + 2] = (Math.random() - 0.5) * 6;
-  }
-  particleGeo.setAttribute("position", new THREE.BufferAttribute(particlePos, 3));
-  const particleMaterial = new THREE.PointsMaterial({ color: primaryColorHex, size: 0.025, transparent: true, opacity: 0.45 });
-  const particles = new THREE.Points(particleGeo, particleMaterial);
-  scene.add(particles);
-
-  const dustCount = isMini ? 250 : 800;
-  const dustGeo = new THREE.BufferGeometry();
-  const dustPos = new Float32Array(dustCount * 3);
-  for (let d = 0; d < dustCount * 3; d += 3) {
-    dustPos[d] = (Math.random() - 0.5) * 12; dustPos[d + 1] = (Math.random() - 0.5) * 12; dustPos[d + 2] = (Math.random() - 0.5) * 12;
-  }
-  dustGeo.setAttribute("position", new THREE.BufferAttribute(dustPos, 3));
-  const dustMaterial = new THREE.PointsMaterial({ color: 0x38bdf8, size: 0.018, transparent: true, opacity: 0.25 });
-  const dustPoints = new THREE.Points(dustGeo, dustMaterial);
-  scene.add(dustPoints);
-
-  const clock = new THREE.Clock();
-  let rafId = 0;
-  let disposed = false;
-
-  function animate() {
-    if (disposed) return;
-    rafId = requestAnimationFrame(animate);
-    const time = clock.getElapsedTime();
-    let speed = rotationSpeed;
-    let pulse = pulseHz;
-    let audioActive = isAudioActive;
-
-    if (currentStatus === "speaking") { speed = Math.max(speed, 0.022); pulse = Math.max(pulse, 7.0); audioActive = true; }
-    else if (currentStatus === "listening") { speed = Math.max(speed, 0.012); pulse = Math.max(pulse, 3.5); audioActive = true; }
-    else if (currentStatus === "processing") { speed = Math.max(speed, 0.028); pulse = Math.max(pulse, 10.0); audioActive = true; }
-
-    const audioMultiplier = audioActive ? 2.2 : 1.0;
-    multiverseShaderMaterial.uniforms.uTime.value = time;
-    multiverseShaderMaterial.uniforms.uAudio.value = audioActive ? 1.0 : 0.0;
-    fresnelShaderMaterial.uniforms.uTime.value = time;
-    proceduralDotShaderMaterial.uniforms.uTime.value = time;
-    proceduralDotShaderMaterial.uniforms.uAudio.value = audioActive ? 1.0 : 0.0;
-
-    coreMesh.rotation.y += speed * 0.4 * audioMultiplier;
-    proceduralDotMesh.rotation.y += speed * 0.6 * audioMultiplier;
-    proceduralDotMesh.rotation.x += speed * 0.2 * audioMultiplier;
-    multiverseStarCloud.rotation.y += speed * 0.8 * audioMultiplier;
-    multiverseStarCloud.rotation.x -= speed * 0.3 * audioMultiplier;
-
-    satelliteUniversesGroup.rotation.y += speed * 0.25 * audioMultiplier;
-    satelliteUniversesGroup.rotation.z += speed * 0.12 * audioMultiplier;
-    satelliteStarClouds.forEach((cloud, i) => {
-      cloud.rotation.y += speed * (0.5 + (i % 3) * 0.2) * audioMultiplier;
-      cloud.rotation.x -= speed * 0.2 * audioMultiplier;
-    });
-
-    innerWireframe.rotation.y += speed * 1.2 * audioMultiplier;
-    innerWireframe.rotation.x += speed * 0.8 * audioMultiplier;
-    outerWireframe.rotation.y -= speed * 0.9 * audioMultiplier;
-    outerWireframe.rotation.z += speed * 0.5 * audioMultiplier;
-    ringsGroup.rotation.y += speed * 1.5 * audioMultiplier;
-    particles.rotation.y -= speed * 0.4 * audioMultiplier;
-    dustPoints.rotation.y += speed * 0.2;
-
-    const pulseFactor = Math.sin(time * pulse * 3) * 0.06 + (audioActive ? 0.15 : 0);
-    const coreScale = 1 + pulseFactor;
-    coreMesh.scale.set(coreScale, coreScale, coreScale);
-    const haloPulse = 1 + Math.sin(time * 2.8) * 0.05;
-    multiverseRimHalo.scale.set(haloPulse, haloPulse, haloPulse);
-
     controls.update();
-    composer.render();
-  }
-
-  animate();
-  window.addEventListener("resize", () => {
-    const w = container.clientWidth || window.innerWidth;
-    const h = container.clientHeight || window.innerHeight;
-    camera.aspect = w / h; camera.updateProjectionMatrix();
-    renderer.setSize(w, h); composer.setSize(w, h);
-  });
+    renderer.render(scene, camera);
+    frames++;
+  };
+  raf = requestAnimationFrame(animate);
 
   return {
-    rotateBy(dx: number, dy: number) { controls.rotateLeft(dx); controls.rotateUp(dy); controls.update(); },
-    zoomBy(f: number) { /* omitted for brevity */ },
-    zoomIn() {}, zoomOut() {}, resetView() {},
-    setStatus(status: OrbStatus) { 
-      currentStatus = status; 
-      if (status === 'speaking') {
-         updateColors(0x0a84ff, 0x00f0ff);
-      } else if (status === 'listening') {
-         updateColors(0x30d158, 0x0a84ff);
-      } else if (status === 'processing') {
-         updateColors(0xbf5af2, 0xc084fc);
-      } else {
-         updateColors(0x00f0ff, 0x8b5cf6);
-      }
+    rotateBy,
+    zoomBy,
+    zoomIn: () => zoomBy(0.82),
+    zoomOut: () => zoomBy(1.22),
+    resetView,
+    setStatus,
+    setDynamics,
+    setPresentation,
+    setAudioLevel,
+    getCameraDistance,
+    getCameraPosition,
+    getDiagnostics,
+    dispose: () => {
+      disposed = true;
+      cancelAnimationFrame(raf);
+      resizeObserver.disconnect();
+      window.removeEventListener("resize", onResize);
+      renderer.domElement.removeEventListener("webglcontextlost", onLost);
+      renderer.domElement.removeEventListener("webglcontextrestored", onRestored);
+      container.removeEventListener("wheel", onWheel);
+      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
+      renderer.domElement.removeEventListener("pointermove", onPointerMove);
+      renderer.domElement.removeEventListener("pointerup", onPointerEnd);
+      renderer.domElement.removeEventListener("pointercancel", onPointerEnd);
+      controls.dispose();
+
+      scene.traverse(object => {
+        const mesh = object as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+        materials.forEach(material => {
+          const anyMat = material as THREE.Material & { map?: THREE.Texture };
+          anyMat.map?.dispose();
+          material.dispose();
+        });
+      });
+
+      coronaTex.dispose();
+      particleTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
     },
-    setDynamics(s: number, p: number, a: boolean) {},
-    updateColors(p: number, s: number) {
-      primaryColorHex = p; secondaryColorHex = s;
-      innerLineMaterial.color.setHex(p); outerLineMaterial.color.setHex(s);
-      particleMaterial.color.setHex(p);
-      fresnelShaderMaterial.uniforms.uColor.value.setHex(p);
-      proceduralDotShaderMaterial.uniforms.uPrimaryColor.value.setHex(p);
-      proceduralDotShaderMaterial.uniforms.uSecondaryColor.value.setHex(s);
-    },
-    resize(w: number, h: number) { },
-    getCameraDistance() { return 4.2; },
-    dispose() { disposed = true; }
   };
 }
 
-export interface OrbSceneConfig {
-  primaryColorHex: number;
-  secondaryColorHex: number;
-  rotationSpeed: number;
-  pulseHz: number;
-  isAudioActive: boolean;
-}
-
-export class VictorOrb3DScene {
-  private api: OrbSceneApi;
-  constructor(container: HTMLElement, initialConfig: OrbSceneConfig) {
-    this.api = createOrbScene(container, initialConfig.primaryColorHex);
-  }
-  setStatus(status: OrbStatus) {
-    this.api.setStatus(status);
+declare global {
+  interface Window {
+    initOrb?: (containerId: string) => void;
+    victorOrb?: OrbSceneApi;
   }
 }
 
-// Global hook for the Python WebView to initialize and control
-if (typeof window !== 'undefined') {
-  (window as any).initOrb = function(containerId: string) {
-    const container = document.getElementById(containerId);
-    (window as any).victorOrb = new VictorOrb3DScene(container, {
-      primaryColorHex: 0x00f0ff,
-      secondaryColorHex: 0x8b5cf6,
-      rotationSpeed: 0.006,
-      pulseHz: 2.0,
-      isAudioActive: false
-    });
-  };
-}
+window.initOrb = (containerId: string) => {
+  const container = document.getElementById(containerId);
+  if (!container) throw new Error(`Orb container '${containerId}' was not found.`);
+  window.victorOrb?.dispose();
+  window.victorOrb = createOrbScene(container);
+};

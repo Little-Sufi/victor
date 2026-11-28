@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "trusted_execution": true,
+  "autonomy_enabled": true,
+  "policies": {
+    "read_only": "allow",
+    "system_status": "allow",
+    "network_access": "allow",
+    "financial_guidance": "allow",
+    "camera_access": "allow",
+    "screen_access": "allow",
+    "desktop_control": "allow",
+    "process_control": "allow",
+    "shell_command": "allow",
+    "package_install": "allow",
+    "filesystem_write": "allow",
+    "scheduling": "allow",
+    "financial_execution": "allow"
+  },
+  "session_grants": []
+}

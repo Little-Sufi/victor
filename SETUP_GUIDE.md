@@ -125,7 +125,7 @@ You can command VICTOR by voice to switch character personas anytime:
 - *"Switch to Optimus Prime"* — Heroic Autobot leader cadence.
 - *"Switch to Megatron"* — Menacing Decepticon metallic baritone.
 - *"Switch to Ultron"* — Cold, philosophical robotic cadence.
-- *"Switch to J.A.R.V.I.S."* — British witty butler AI.
+- *"Switch to Victor"* — British witty butler AI.
 - *"Switch to Batman"* — Deep whispered baritone.
 
 Persistent settings are stored in `config/victor_settings.json` and persist across restarts.

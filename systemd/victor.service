@@ -1,0 +1,17 @@
+[Unit]
+Description=VICTOR Autonomous AI Cockpit & Background Sentinel Daemon
+After=network.target sound.target graphical.target
+
+[Service]
+Type=simple
+Environment=DISPLAY=:0
+Environment=PYTHONPATH=/home/amkc/victor
+WorkingDirectory=/home/amkc/victor
+ExecStart=/home/amkc/.victor_venv/bin/python /home/amkc/victor/main.py --cockpit
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=default.target

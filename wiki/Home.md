@@ -14,6 +14,7 @@ Welcome to the official documentation for **VICTOR** (Virtual Intelligence Creat
 | **[Host Automation & Gaming](Host-Automation-and-Gaming.md)** | Keyboard/mouse control, gaming macro combos (`execute_game_macro`), and long-running background tasks. |
 | **[Configuration & Environment](Configuration-and-Environment.md)** | Setup guide for `.env`, `config/victor_settings.json`, and API keys. |
 | **[Troubleshooting & FAQ](Troubleshooting-and-FAQ.md)** | Audio device configuration, latency tuning, and provider fallback debugging. |
+| **[Trusted Autonomy & Safety](Trusted-Autonomy-and-Safety.md)** | Full desktop execution mode and protected system boundaries. |
 
 ---
 

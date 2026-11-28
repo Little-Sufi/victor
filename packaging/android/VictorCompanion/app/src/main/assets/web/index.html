@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VICTOR // Command Center</title>
+  <!-- Reference HUD attribution is retained in LICENSE.ultron-orb.txt. -->
+  <link rel="stylesheet" href="./cockpit.css">
+  <script src="./android_bridge.js"></script>
+</head>
+<body class="expanded" data-window-mode="maximized">
+  <div id="orb-container" aria-label="Interactive VICTOR orb"></div>
+  <div class="screen-overlay vignette" aria-hidden="true"></div>
+  <div class="screen-overlay grain" aria-hidden="true"></div>
+  <div class="screen-overlay scanlines" aria-hidden="true"></div>
+
+  <main id="cockpit-shell" aria-label="VICTOR advanced command center">
+    <header id="top-rail" class="cockpit-panel">
+      <div id="identity"><span class="eyebrow">QUANTUM NEURAL INTERFACE // BOUNDARY-LESS CORE</span><strong>VICTOR<span class="identity-dot">.</span></strong><span id="link-status">ONLINE · BIDI STREAMING</span></div>
+      <div class="rail-readouts" aria-label="Connection telemetry">
+        <span>ENGINE<strong id="rail-provider">GEMINI LIVE</strong></span>
+        <span>SYSTEM LOAD<strong id="top-sys-load">0.00, 0.00, 0.00</strong></span>
+        <span>STATUS<strong id="astro-status">AUTONOMOUS · SYNCHRONIZED</strong></span>
+        <span>VOICE PROFILE<strong id="voice-status">OPTIMUS PRIME</strong></span>
+      </div>
+      <div class="rail-end"><span id="status-badge" class="status-badge" role="status" aria-live="polite" data-status="live">STANDBY</span><span class="window-hint">FULLSCREEN COCKPIT HUD</span></div>
+    </header>
+
+    <aside id="telemetry-panel" class="cockpit-panel" aria-label="System analysis and hardware telemetry">
+      <h2 class="panel-heading"><span>01 / SYSTEM ANALYSIS &amp; TELEMETRY</span><span class="panel-mark" aria-hidden="true">///</span></h2>
+      <div id="telemetry-body">
+        <!-- Hardware Utilization -->
+        <div class="group-label">HOST HARDWARE UTILIZATION</div>
+        <div class="level-block">
+          <div class="level-label"><span>CPU LOAD</span><strong id="cpu-level-value">0%</strong></div>
+          <div id="cpu-level-bar" class="level-track"><span></span></div>
+          <div class="sub-metric"><span>LOAD AVG (1m/5m/15m)</span><strong id="cpu-load-value">0.00, 0.00, 0.00</strong></div>
+        </div>
+
+        <div class="level-block">
+          <div class="level-label"><span>PHYSICAL RAM</span><strong id="ram-level-value">0%</strong></div>
+          <div id="ram-level-bar" class="level-track ram"><span></span></div>
+          <div class="sub-metric"><span>UTILIZATION</span><strong id="ram-fraction-value">0.0 / 0.0 GB</strong></div>
+        </div>
+
+        <div class="level-block">
+          <div class="level-label"><span>ROOT STORAGE (/)</span><strong id="disk-level-value">0%</strong></div>
+          <div id="disk-level-bar" class="level-track disk"><span></span></div>
+          <div class="sub-metric"><span>AVAILABLE</span><strong id="disk-free-value">0.0 GB free</strong></div>
+        </div>
+
+        <div class="telemetry-row"><span>SYSTEM UPTIME</span><strong id="sys-uptime-value">0h 0m</strong></div>
+        <div class="telemetry-row"><span>POWER / BATTERY</span><strong id="sys-battery-value">AC POWER</strong></div>
+
+        <div class="section-divider"></div>
+
+        <!-- Signal & Voice Telemetry -->
+        <div class="group-label">ACOUSTIC &amp; SIGNAL MONITOR</div>
+        <div class="telemetry-row"><span>LIVE SESSION LINK</span><strong id="telemetry-link">ONLINE</strong></div>
+        <div id="voice-monitor"><span id="voice-state">VOICE STANDBY</span><span id="voice-meter" aria-hidden="true"><span></span></span></div>
+        <div class="telemetry-row"><span>SPEECH RECOGNITION</span><strong id="telemetry-recognition">OFF</strong></div>
+        <div class="level-block"><div class="level-label"><span>MIC INPUT SIGNAL</span><strong id="input-level-value">0%</strong></div><div id="input-level-bar" class="level-track"><span></span></div><div id="input-sparkline" class="sparkline" aria-hidden="true"></div></div>
+        <div class="level-block"><div class="level-label"><span>SPEAKER OUTPUT</span><strong id="output-level-value">0%</strong></div><div id="output-level-bar" class="level-track output"><span></span></div><div id="output-sparkline" class="sparkline output" aria-hidden="true"></div></div>
+        <div class="telemetry-row"><span>VAD SPEECH THRESHOLD</span><strong id="input-threshold">—</strong></div>
+
+        <div class="section-divider"></div>
+
+        <!-- Vision Tracking -->
+        <div class="sensor-row"><span class="sensor-led" aria-hidden="true"></span><strong id="gesture-state" role="status" aria-live="polite">GESTURES OFF</strong><span class="sensor-note">OPT-IN</span></div>
+        <div id="camera-panel" aria-label="Mirrored gesture camera preview"><video id="camera-video" muted playsinline></video><canvas id="camera-overlay" width="640" height="480"></canvas><div id="camera-status" role="status" aria-live="polite">SHOW HANDS</div></div>
+      </div>
+    </aside>
+
+    <section id="orb-stage" aria-label="Orb presentation" aria-hidden="true">
+      <span class="stage-label">QUANTUM ENERGY SPHERE // REACTIVE AUDIO PLASMA</span>
+      <div id="wordmark">VICTOR<span id="orb-state-label">STANDBY</span></div>
+      <div class="hud-telemetry-strip">
+        <span class="hud-tel-item"><i class="hud-dot"></i> ENERGY FLUX: NOMINAL</span>
+        <span class="hud-tel-item">HARMONIC RESONANCE: ACTIVE</span>
+        <span class="hud-tel-item">CORE: SYNCHRONIZED</span>
+      </div>
+      <div id="listening-radar"><div class="radar-wave wave-1"></div><div class="radar-wave wave-2"></div><div class="radar-wave wave-3"></div></div>
+      <span id="orb-diagnostics" class="stage-footer">REACTIVE AUDIO PLASMA · DRAG TO ROTATE · WHEEL TO ZOOM · R TO RESET</span>
+    </section>
+
+    <section id="expanded-controls" class="cockpit-panel" aria-label="Connected features and tactical deck">
+      <h2 class="panel-heading"><span>02 / CONNECTED FEATURES ANALYSIS</span><span class="panel-mark" aria-hidden="true">///</span></h2>
+      <div class="deck-body">
+        <!-- MCP Hub -->
+        <div class="feature-block">
+          <div class="sub-metric"><span>MCP DISTRIBUTED HUB</span><strong class="hud-pill online">ONLINE (5 NODES)</strong></div>
+          <div class="feature-list">
+            <div class="feature-item"><span class="feat-name">filesystem (OS IO)</span><span class="status-online">ONLINE</span></div>
+            <div class="feature-item"><span class="feat-name">sqlite (Relational DB)</span><span class="status-online">ONLINE</span></div>
+            <div class="feature-item"><span class="feat-name">memory (Graph Knowledge)</span><span class="status-online">ONLINE</span></div>
+            <div class="feature-item"><span class="feat-name">github (Repo &amp; PR Engine)</span><span class="status-ready">READY</span></div>
+            <div class="feature-item"><span class="feat-name">brave-search (Web Search)</span><span class="status-ready">READY</span></div>
+          </div>
+          <div class="feature-metric"><span>CALLABLE TOOLS</span><strong id="mcp-tools-label">40+ SYSTEM TOOLS</strong></div>
+        </div>
+
+        <div class="section-divider"></div>
+
+        <!-- Revenue Engine (Azaris.ai) -->
+        <div class="feature-block">
+          <div class="sub-metric"><span>AUTONOMOUS REVENUE ENGINE</span><strong class="hud-pill revenue">4 PIPELINES ACTIVE</strong></div>
+          <div class="feature-list">
+            <div class="feature-item"><span class="feat-name">Viral Short 9:16 Producer</span><span class="status-active">READY</span></div>
+            <div class="feature-item"><span class="feat-name">Meta/Google Ads ROAS</span><span class="status-active">ACTIVE</span></div>
+            <div class="feature-item"><span class="feat-name">Stripe Overdue Recovery</span><span class="status-active">ONLINE</span></div>
+            <div class="feature-item"><span class="feat-name">Client Proposal Scout</span><span class="status-monitoring">MONITORING</span></div>
+          </div>
+          <div class="feature-metric"><span>ESTIMATED DAILY YIELD</span><strong>$140 – $650 / DAY</strong></div>
+        </div>
+
+        <div class="section-divider"></div>
+
+        <!-- SaaS & Security Arsenal -->
+        <div class="feature-block">
+          <div class="sub-metric"><span>INTEGRATIONS &amp; ARSENAL</span><strong class="hud-pill online">SYNCHRONIZED</strong></div>
+          <div class="feature-list">
+            <div class="feature-item"><span class="feat-name">Composio (1,000+ App APIs)</span><span class="status-online">ONLINE</span></div>
+            <div class="feature-item"><span class="feat-name">Telegram Bot Node</span><span class="status-online">POLLING</span></div>
+            <div class="feature-item"><span class="feat-name">Kali Linux Weaponry (8 Tools)</span><span class="status-online">ACTIVE</span></div>
+            <div class="feature-item"><span class="feat-name">3-Way Approval Gateways</span><span class="status-ready">SECURE</span></div>
+          </div>
+        </div>
+
+        <div class="section-divider"></div>
+
+        <!-- Tactical Controls -->
+        <div class="control-group">
+          <span class="group-label">TACTICAL CONTROLS</span>
+          <div class="control-row">
+            <button id="mute-toggle" class="orb-button" type="button" aria-label="Toggle microphone mute">MUTE MIC</button>
+            <button id="calibrate-toggle" class="orb-button" type="button" aria-label="Calibrate microphone noise floor">CALIBRATE</button>
+          </div>
+          <button id="stop-toggle" class="orb-button wide" type="button" aria-label="Stop speaking">STOP RESPONSE<span>Cancel active speech</span></button>
+        </div>
+
+        <div class="control-group">
+          <span class="group-label">SYSTEM POWER &amp; DISPLAY</span>
+          <div class="control-row">
+            <button id="sleep-toggle" class="orb-button" type="button">SLEEP 15M</button>
+            <button id="hibernate-toggle" class="orb-button" type="button">HIBERNATE</button>
+            <button id="wake-toggle" class="orb-button" type="button">WAKE</button>
+          </div>
+          <div class="control-row">
+            <button id="fullscreen-toggle" class="orb-button" type="button">WINDOWED</button>
+            <button id="expand-toggle" class="orb-button" type="button">COMPACT</button>
+            <button id="minimize-toggle" class="orb-button" type="button">MINIMIZE</button>
+            <button id="zoom-reset" class="orb-button" type="button">RESET 3D</button>
+          </div>
+        </div>
+        <p id="power-banner" class="power-banner" role="status" aria-live="polite" hidden></p>
+      </div>
+    </section>
+
+    <section id="command-dock" class="cockpit-panel" aria-label="Command and transcript dock">
+      <div id="presentation-status" class="presentation-hud" data-online="true"><div class="dock-label"><span class="dock-led" aria-hidden="true"></span><span id="presentation-label">VICTOR / ONLINE</span></div><div id="presentation-detail" role="status" aria-live="polite">Ready when you are.</div></div>
+      <div class="command-area"><label class="group-label" for="command-input">COMMAND CHANNEL</label><form id="command-form" autocomplete="off"><input id="command-input" type="text" maxlength="4000" placeholder="Ask VICTOR or type a command…" aria-label="Type a command"><button id="command-send" class="orb-button" type="submit" aria-label="Send command">SEND ↵</button></form><ol id="activity-timeline" aria-label="Recent visible state transitions"></ol></div>
+    </section>
+  </main>
+
+  <div id="error" role="alert"></div>
+  <div id="action-feedback" role="status" aria-live="polite" data-visible="false"></div>
+  <button id="local-toggle" class="orb-button" type="button" aria-label="Open VICTOR command center" aria-expanded="true">OPEN HUD</button>
+  <div id="victor-context-menu" role="menu" aria-hidden="true"><h2>VICTOR / QUICK ACTIONS</h2><button type="button" role="menuitem" data-context-action="reset">Reset 3D orb view</button><button type="button" role="menuitem" data-context-action="gestures">Toggle camera gestures</button><button type="button" role="menuitem" data-context-action="mode">Toggle compact / cockpit</button><button type="button" role="menuitem" data-context-action="minimize">Minimize to tray</button></div>
+  <div id="webgl-error" role="alert">Orb renderer unavailable. Voice and command controls are still available.</div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

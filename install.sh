@@ -72,6 +72,12 @@ if [ -f "package.json" ] && command -v npm &> /dev/null; then
     npm install --no-audit --prefer-offline 2>/dev/null || true
     echo "[OK] Node modules installed."
 fi
+if [ -f "interface/web/package.json" ] && command -v npm &> /dev/null; then
+    echo ""
+    echo "Installing WebGL HUD dependencies..."
+    (cd interface/web && npm install --no-audit --prefer-offline 2>/dev/null) || true
+    echo "[OK] WebGL HUD dependencies installed."
+fi
 
 # 7. Setup .env
 echo ""
@@ -91,11 +97,68 @@ mkdir -p notes tasks config
 
 chmod +x main.py || true
 
+# 9. Configure Native Kali Linux Application Integration
+echo ""
+echo "Configuring VICTOR as a native Kali Linux Desktop Application..."
+mkdir -p "$HOME/.local/bin"
+mkdir -p "$HOME/.local/share/applications"
+mkdir -p "$HOME/.local/share/icons/hicolor/scalable/apps"
+mkdir -p "$HOME/.local/share/icons/hicolor/512x512/apps"
+mkdir -p "$HOME/.local/share/icons/hicolor/256x256/apps"
+mkdir -p "$HOME/.local/share/icons"
+mkdir -p "$HOME/.local/share/pixmaps"
+
+# Install binary wrapper
+cat << 'EOF' > "$HOME/.local/bin/victor"
+#!/bin/bash
+VICTOR_DIR="$HOME/victor"
+VENV_PY="$HOME/.victor_venv/bin/python"
+if [ ! -f "$VENV_PY" ]; then
+    VENV_PY="$VICTOR_DIR/.venv/bin/python"
+fi
+
+if [ ! -f "$VENV_PY" ]; then
+    echo "[Error] VICTOR virtual environment not found at $VENV_PY"
+    exit 1
+fi
+
+export DISPLAY="${DISPLAY:-:0}"
+if [ -z "$QT_QPA_PLATFORM" ] && [ "$XDG_SESSION_TYPE" = "wayland" ]; then
+    export QT_QPA_PLATFORM="xcb;wayland"
+fi
+export GDK_BACKEND="x11,wayland"
+export PYTHONPATH="$VICTOR_DIR:$PYTHONPATH"
+
+cd "$VICTOR_DIR"
+exec "$VENV_PY" "$VICTOR_DIR/main.py" "$@"
+EOF
+chmod +x "$HOME/.local/bin/victor"
+
+# Copy icons
+if [ -f "interface/web/assets/victor_icon.png" ]; then
+    cp interface/web/assets/victor_icon.png "$HOME/.local/share/icons/hicolor/512x512/apps/victor.png"
+    cp interface/web/assets/victor_icon.png "$HOME/.local/share/icons/hicolor/256x256/apps/victor.png"
+    cp interface/web/assets/victor_icon.png "$HOME/.local/share/icons/victor.png"
+    cp interface/web/assets/victor_icon.png "$HOME/.local/share/pixmaps/victor.png"
+fi
+if [ -f "interface/web/assets/victor_icon.svg" ]; then
+    cp interface/web/assets/victor_icon.svg "$HOME/.local/share/icons/hicolor/scalable/apps/victor.svg"
+fi
+
+# Copy Desktop entry
+if [ -f "scripts/victor.desktop" ]; then
+    cp scripts/victor.desktop "$HOME/.local/share/applications/victor.desktop"
+    update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+    gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+fi
+
 echo ""
 echo "=========================================="
 echo "  Installation Completed Successfully!    "
 echo "=========================================="
 echo ""
-echo "To launch VICTOR:"
-echo "  ./.venv/bin/python main.py"
+echo "VICTOR is installed as a native Kali Linux Desktop Application!"
+echo "- Launch from Kali Application Menu -> VICTOR AI"
+echo "- Or press <Super>v anywhere on the desktop to summon VICTOR instantly"
+echo "- Or run command: victor (or victor --cockpit)"
 echo ""

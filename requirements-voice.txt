@@ -1,0 +1,9 @@
+# Optional local voice providers. Core dependencies (numpy, httpx,
+# sounddevice, and Windows pywin32) are already listed in requirements.txt.
+# Piper uses a user-supplied local ONNX model; installing this package does not
+# download a model automatically.
+piper-tts>=1.2.0
+
+# Optional local speech-to-text. VICTOR defaults to CPU int8 and does not
+# download VICTOR_STT_MODEL unless VICTOR_STT_AUTO_DOWNLOAD=1 is set.
+faster-whisper>=1.0.0

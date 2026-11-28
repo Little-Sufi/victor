@@ -2,13 +2,20 @@
   "name": "victor-web",
   "version": "2.0.0",
   "description": "VICTOR Web Interface - 3D Orb, Camera & Gesture Controls",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node --check app.js && node --check gestures.js && node --check orb.js",
+    "typecheck": "tsc --noEmit --target ES2020 --module ESNext --moduleResolution bundler --lib ES2020,DOM orb.ts"
+  },
   "dependencies": {
-    "@mediapipe/camera_utils": "0.3.1675466862",
-    "@mediapipe/hands": "0.4.1675469240",
+    "@esbuild/linux-x64": "^0.28.2",
+    "@mediapipe/tasks-vision": "0.10.35",
     "three": "^0.160.0"
   },
   "devDependencies": {
     "@types/three": "^0.160.0",
+    "esbuild": "^0.25.0",
     "typescript": "^5.3.3"
   }
 }

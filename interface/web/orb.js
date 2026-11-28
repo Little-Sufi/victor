@@ -16533,7 +16533,7 @@ var WebGLRenderer = class {
     let _clippingEnabled = false;
     let _localClippingEnabled = false;
     let _transmissionRenderTarget = null;
-    const _projScreenMatrix2 = new Matrix4();
+    const _projScreenMatrix = new Matrix4();
     const _vector22 = new Vector2();
     const _vector3 = new Vector3();
     const _emptyScene = { background: null, fog: null, environment: null, overrideMaterial: null, isScene: true };
@@ -17036,8 +17036,8 @@ var WebGLRenderer = class {
       currentRenderState = renderStates.get(scene, renderStateStack.length);
       currentRenderState.init();
       renderStateStack.push(currentRenderState);
-      _projScreenMatrix2.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-      _frustum.setFromProjectionMatrix(_projScreenMatrix2);
+      _projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      _frustum.setFromProjectionMatrix(_projScreenMatrix);
       _localClippingEnabled = this.localClippingEnabled;
       _clippingEnabled = clipping.init(this.clippingPlanes, _localClippingEnabled);
       currentRenderList = renderLists.get(scene, renderListStack.length);
@@ -17102,7 +17102,7 @@ var WebGLRenderer = class {
         } else if (object.isSprite) {
           if (!object.frustumCulled || _frustum.intersectsSprite(object)) {
             if (sortObjects) {
-              _vector3.setFromMatrixPosition(object.matrixWorld).applyMatrix4(_projScreenMatrix2);
+              _vector3.setFromMatrixPosition(object.matrixWorld).applyMatrix4(_projScreenMatrix);
             }
             const geometry = objects.update(object);
             const material = object.material;
@@ -17122,7 +17122,7 @@ var WebGLRenderer = class {
                 if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
                 _vector3.copy(geometry.boundingSphere.center);
               }
-              _vector3.applyMatrix4(object.matrixWorld).applyMatrix4(_projScreenMatrix2);
+              _vector3.applyMatrix4(object.matrixWorld).applyMatrix4(_projScreenMatrix);
             }
             if (Array.isArray(material)) {
               const groups = geometry.groups;
@@ -17827,16 +17827,277 @@ var Scene = class extends Object3D {
     return data;
   }
 };
-var LineBasicMaterial = class extends Material {
+var InterleavedBuffer = class {
+  constructor(array, stride) {
+    this.isInterleavedBuffer = true;
+    this.array = array;
+    this.stride = stride;
+    this.count = array !== void 0 ? array.length / stride : 0;
+    this.usage = StaticDrawUsage;
+    this._updateRange = { offset: 0, count: -1 };
+    this.updateRanges = [];
+    this.version = 0;
+    this.uuid = generateUUID();
+  }
+  onUploadCallback() {
+  }
+  set needsUpdate(value) {
+    if (value === true) this.version++;
+  }
+  get updateRange() {
+    console.warn("THREE.InterleavedBuffer: updateRange() is deprecated and will be removed in r169. Use addUpdateRange() instead.");
+    return this._updateRange;
+  }
+  setUsage(value) {
+    this.usage = value;
+    return this;
+  }
+  addUpdateRange(start, count) {
+    this.updateRanges.push({ start, count });
+  }
+  clearUpdateRanges() {
+    this.updateRanges.length = 0;
+  }
+  copy(source) {
+    this.array = new source.array.constructor(source.array);
+    this.count = source.count;
+    this.stride = source.stride;
+    this.usage = source.usage;
+    return this;
+  }
+  copyAt(index1, attribute, index2) {
+    index1 *= this.stride;
+    index2 *= attribute.stride;
+    for (let i = 0, l = this.stride; i < l; i++) {
+      this.array[index1 + i] = attribute.array[index2 + i];
+    }
+    return this;
+  }
+  set(value, offset = 0) {
+    this.array.set(value, offset);
+    return this;
+  }
+  clone(data) {
+    if (data.arrayBuffers === void 0) {
+      data.arrayBuffers = {};
+    }
+    if (this.array.buffer._uuid === void 0) {
+      this.array.buffer._uuid = generateUUID();
+    }
+    if (data.arrayBuffers[this.array.buffer._uuid] === void 0) {
+      data.arrayBuffers[this.array.buffer._uuid] = this.array.slice(0).buffer;
+    }
+    const array = new this.array.constructor(data.arrayBuffers[this.array.buffer._uuid]);
+    const ib = new this.constructor(array, this.stride);
+    ib.setUsage(this.usage);
+    return ib;
+  }
+  onUpload(callback) {
+    this.onUploadCallback = callback;
+    return this;
+  }
+  toJSON(data) {
+    if (data.arrayBuffers === void 0) {
+      data.arrayBuffers = {};
+    }
+    if (this.array.buffer._uuid === void 0) {
+      this.array.buffer._uuid = generateUUID();
+    }
+    if (data.arrayBuffers[this.array.buffer._uuid] === void 0) {
+      data.arrayBuffers[this.array.buffer._uuid] = Array.from(new Uint32Array(this.array.buffer));
+    }
+    return {
+      uuid: this.uuid,
+      buffer: this.array.buffer._uuid,
+      type: this.array.constructor.name,
+      stride: this.stride
+    };
+  }
+};
+var _vector$6 = /* @__PURE__ */ new Vector3();
+var InterleavedBufferAttribute = class _InterleavedBufferAttribute {
+  constructor(interleavedBuffer, itemSize, offset, normalized = false) {
+    this.isInterleavedBufferAttribute = true;
+    this.name = "";
+    this.data = interleavedBuffer;
+    this.itemSize = itemSize;
+    this.offset = offset;
+    this.normalized = normalized;
+  }
+  get count() {
+    return this.data.count;
+  }
+  get array() {
+    return this.data.array;
+  }
+  set needsUpdate(value) {
+    this.data.needsUpdate = value;
+  }
+  applyMatrix4(m) {
+    for (let i = 0, l = this.data.count; i < l; i++) {
+      _vector$6.fromBufferAttribute(this, i);
+      _vector$6.applyMatrix4(m);
+      this.setXYZ(i, _vector$6.x, _vector$6.y, _vector$6.z);
+    }
+    return this;
+  }
+  applyNormalMatrix(m) {
+    for (let i = 0, l = this.count; i < l; i++) {
+      _vector$6.fromBufferAttribute(this, i);
+      _vector$6.applyNormalMatrix(m);
+      this.setXYZ(i, _vector$6.x, _vector$6.y, _vector$6.z);
+    }
+    return this;
+  }
+  transformDirection(m) {
+    for (let i = 0, l = this.count; i < l; i++) {
+      _vector$6.fromBufferAttribute(this, i);
+      _vector$6.transformDirection(m);
+      this.setXYZ(i, _vector$6.x, _vector$6.y, _vector$6.z);
+    }
+    return this;
+  }
+  setX(index, x) {
+    if (this.normalized) x = normalize(x, this.array);
+    this.data.array[index * this.data.stride + this.offset] = x;
+    return this;
+  }
+  setY(index, y) {
+    if (this.normalized) y = normalize(y, this.array);
+    this.data.array[index * this.data.stride + this.offset + 1] = y;
+    return this;
+  }
+  setZ(index, z) {
+    if (this.normalized) z = normalize(z, this.array);
+    this.data.array[index * this.data.stride + this.offset + 2] = z;
+    return this;
+  }
+  setW(index, w) {
+    if (this.normalized) w = normalize(w, this.array);
+    this.data.array[index * this.data.stride + this.offset + 3] = w;
+    return this;
+  }
+  getX(index) {
+    let x = this.data.array[index * this.data.stride + this.offset];
+    if (this.normalized) x = denormalize(x, this.array);
+    return x;
+  }
+  getY(index) {
+    let y = this.data.array[index * this.data.stride + this.offset + 1];
+    if (this.normalized) y = denormalize(y, this.array);
+    return y;
+  }
+  getZ(index) {
+    let z = this.data.array[index * this.data.stride + this.offset + 2];
+    if (this.normalized) z = denormalize(z, this.array);
+    return z;
+  }
+  getW(index) {
+    let w = this.data.array[index * this.data.stride + this.offset + 3];
+    if (this.normalized) w = denormalize(w, this.array);
+    return w;
+  }
+  setXY(index, x, y) {
+    index = index * this.data.stride + this.offset;
+    if (this.normalized) {
+      x = normalize(x, this.array);
+      y = normalize(y, this.array);
+    }
+    this.data.array[index + 0] = x;
+    this.data.array[index + 1] = y;
+    return this;
+  }
+  setXYZ(index, x, y, z) {
+    index = index * this.data.stride + this.offset;
+    if (this.normalized) {
+      x = normalize(x, this.array);
+      y = normalize(y, this.array);
+      z = normalize(z, this.array);
+    }
+    this.data.array[index + 0] = x;
+    this.data.array[index + 1] = y;
+    this.data.array[index + 2] = z;
+    return this;
+  }
+  setXYZW(index, x, y, z, w) {
+    index = index * this.data.stride + this.offset;
+    if (this.normalized) {
+      x = normalize(x, this.array);
+      y = normalize(y, this.array);
+      z = normalize(z, this.array);
+      w = normalize(w, this.array);
+    }
+    this.data.array[index + 0] = x;
+    this.data.array[index + 1] = y;
+    this.data.array[index + 2] = z;
+    this.data.array[index + 3] = w;
+    return this;
+  }
+  clone(data) {
+    if (data === void 0) {
+      console.log("THREE.InterleavedBufferAttribute.clone(): Cloning an interleaved buffer attribute will de-interleave buffer data.");
+      const array = [];
+      for (let i = 0; i < this.count; i++) {
+        const index = i * this.data.stride + this.offset;
+        for (let j = 0; j < this.itemSize; j++) {
+          array.push(this.data.array[index + j]);
+        }
+      }
+      return new BufferAttribute(new this.array.constructor(array), this.itemSize, this.normalized);
+    } else {
+      if (data.interleavedBuffers === void 0) {
+        data.interleavedBuffers = {};
+      }
+      if (data.interleavedBuffers[this.data.uuid] === void 0) {
+        data.interleavedBuffers[this.data.uuid] = this.data.clone(data);
+      }
+      return new _InterleavedBufferAttribute(data.interleavedBuffers[this.data.uuid], this.itemSize, this.offset, this.normalized);
+    }
+  }
+  toJSON(data) {
+    if (data === void 0) {
+      console.log("THREE.InterleavedBufferAttribute.toJSON(): Serializing an interleaved buffer attribute will de-interleave buffer data.");
+      const array = [];
+      for (let i = 0; i < this.count; i++) {
+        const index = i * this.data.stride + this.offset;
+        for (let j = 0; j < this.itemSize; j++) {
+          array.push(this.data.array[index + j]);
+        }
+      }
+      return {
+        itemSize: this.itemSize,
+        type: this.array.constructor.name,
+        array,
+        normalized: this.normalized
+      };
+    } else {
+      if (data.interleavedBuffers === void 0) {
+        data.interleavedBuffers = {};
+      }
+      if (data.interleavedBuffers[this.data.uuid] === void 0) {
+        data.interleavedBuffers[this.data.uuid] = this.data.toJSON(data);
+      }
+      return {
+        isInterleavedBufferAttribute: true,
+        itemSize: this.itemSize,
+        data: this.data.uuid,
+        offset: this.offset,
+        normalized: this.normalized
+      };
+    }
+  }
+};
+var SpriteMaterial = class extends Material {
   constructor(parameters) {
     super();
-    this.isLineBasicMaterial = true;
-    this.type = "LineBasicMaterial";
+    this.isSpriteMaterial = true;
+    this.type = "SpriteMaterial";
     this.color = new Color(16777215);
     this.map = null;
-    this.linewidth = 1;
-    this.linecap = "round";
-    this.linejoin = "round";
+    this.alphaMap = null;
+    this.rotation = 0;
+    this.sizeAttenuation = true;
+    this.transparent = true;
     this.fog = true;
     this.setValues(parameters);
   }
@@ -17844,164 +18105,127 @@ var LineBasicMaterial = class extends Material {
     super.copy(source);
     this.color.copy(source.color);
     this.map = source.map;
-    this.linewidth = source.linewidth;
-    this.linecap = source.linecap;
-    this.linejoin = source.linejoin;
+    this.alphaMap = source.alphaMap;
+    this.rotation = source.rotation;
+    this.sizeAttenuation = source.sizeAttenuation;
     this.fog = source.fog;
     return this;
   }
 };
-var _start$1 = /* @__PURE__ */ new Vector3();
-var _end$1 = /* @__PURE__ */ new Vector3();
-var _inverseMatrix$1 = /* @__PURE__ */ new Matrix4();
-var _ray$1 = /* @__PURE__ */ new Ray();
-var _sphere$1 = /* @__PURE__ */ new Sphere();
-var Line = class extends Object3D {
-  constructor(geometry = new BufferGeometry(), material = new LineBasicMaterial()) {
+var _geometry;
+var _intersectPoint = /* @__PURE__ */ new Vector3();
+var _worldScale = /* @__PURE__ */ new Vector3();
+var _mvPosition = /* @__PURE__ */ new Vector3();
+var _alignedPosition = /* @__PURE__ */ new Vector2();
+var _rotatedPosition = /* @__PURE__ */ new Vector2();
+var _viewWorldMatrix = /* @__PURE__ */ new Matrix4();
+var _vA = /* @__PURE__ */ new Vector3();
+var _vB = /* @__PURE__ */ new Vector3();
+var _vC = /* @__PURE__ */ new Vector3();
+var _uvA = /* @__PURE__ */ new Vector2();
+var _uvB = /* @__PURE__ */ new Vector2();
+var _uvC = /* @__PURE__ */ new Vector2();
+var Sprite = class extends Object3D {
+  constructor(material = new SpriteMaterial()) {
     super();
-    this.isLine = true;
-    this.type = "Line";
-    this.geometry = geometry;
+    this.isSprite = true;
+    this.type = "Sprite";
+    if (_geometry === void 0) {
+      _geometry = new BufferGeometry();
+      const float32Array = new Float32Array([
+        -0.5,
+        -0.5,
+        0,
+        0,
+        0,
+        0.5,
+        -0.5,
+        0,
+        1,
+        0,
+        0.5,
+        0.5,
+        0,
+        1,
+        1,
+        -0.5,
+        0.5,
+        0,
+        0,
+        1
+      ]);
+      const interleavedBuffer = new InterleavedBuffer(float32Array, 5);
+      _geometry.setIndex([0, 1, 2, 0, 2, 3]);
+      _geometry.setAttribute("position", new InterleavedBufferAttribute(interleavedBuffer, 3, 0, false));
+      _geometry.setAttribute("uv", new InterleavedBufferAttribute(interleavedBuffer, 2, 3, false));
+    }
+    this.geometry = _geometry;
     this.material = material;
-    this.updateMorphTargets();
+    this.center = new Vector2(0.5, 0.5);
+  }
+  raycast(raycaster, intersects) {
+    if (raycaster.camera === null) {
+      console.error('THREE.Sprite: "Raycaster.camera" needs to be set in order to raycast against sprites.');
+    }
+    _worldScale.setFromMatrixScale(this.matrixWorld);
+    _viewWorldMatrix.copy(raycaster.camera.matrixWorld);
+    this.modelViewMatrix.multiplyMatrices(raycaster.camera.matrixWorldInverse, this.matrixWorld);
+    _mvPosition.setFromMatrixPosition(this.modelViewMatrix);
+    if (raycaster.camera.isPerspectiveCamera && this.material.sizeAttenuation === false) {
+      _worldScale.multiplyScalar(-_mvPosition.z);
+    }
+    const rotation = this.material.rotation;
+    let sin, cos;
+    if (rotation !== 0) {
+      cos = Math.cos(rotation);
+      sin = Math.sin(rotation);
+    }
+    const center = this.center;
+    transformVertex(_vA.set(-0.5, -0.5, 0), _mvPosition, center, _worldScale, sin, cos);
+    transformVertex(_vB.set(0.5, -0.5, 0), _mvPosition, center, _worldScale, sin, cos);
+    transformVertex(_vC.set(0.5, 0.5, 0), _mvPosition, center, _worldScale, sin, cos);
+    _uvA.set(0, 0);
+    _uvB.set(1, 0);
+    _uvC.set(1, 1);
+    let intersect = raycaster.ray.intersectTriangle(_vA, _vB, _vC, false, _intersectPoint);
+    if (intersect === null) {
+      transformVertex(_vB.set(-0.5, 0.5, 0), _mvPosition, center, _worldScale, sin, cos);
+      _uvB.set(0, 1);
+      intersect = raycaster.ray.intersectTriangle(_vA, _vC, _vB, false, _intersectPoint);
+      if (intersect === null) {
+        return;
+      }
+    }
+    const distance = raycaster.ray.origin.distanceTo(_intersectPoint);
+    if (distance < raycaster.near || distance > raycaster.far) return;
+    intersects.push({
+      distance,
+      point: _intersectPoint.clone(),
+      uv: Triangle.getInterpolation(_intersectPoint, _vA, _vB, _vC, _uvA, _uvB, _uvC, new Vector2()),
+      face: null,
+      object: this
+    });
   }
   copy(source, recursive) {
     super.copy(source, recursive);
-    this.material = Array.isArray(source.material) ? source.material.slice() : source.material;
-    this.geometry = source.geometry;
-    return this;
-  }
-  computeLineDistances() {
-    const geometry = this.geometry;
-    if (geometry.index === null) {
-      const positionAttribute = geometry.attributes.position;
-      const lineDistances = [0];
-      for (let i = 1, l = positionAttribute.count; i < l; i++) {
-        _start$1.fromBufferAttribute(positionAttribute, i - 1);
-        _end$1.fromBufferAttribute(positionAttribute, i);
-        lineDistances[i] = lineDistances[i - 1];
-        lineDistances[i] += _start$1.distanceTo(_end$1);
-      }
-      geometry.setAttribute("lineDistance", new Float32BufferAttribute(lineDistances, 1));
-    } else {
-      console.warn("THREE.Line.computeLineDistances(): Computation only possible with non-indexed BufferGeometry.");
-    }
-    return this;
-  }
-  raycast(raycaster, intersects) {
-    const geometry = this.geometry;
-    const matrixWorld = this.matrixWorld;
-    const threshold = raycaster.params.Line.threshold;
-    const drawRange = geometry.drawRange;
-    if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
-    _sphere$1.copy(geometry.boundingSphere);
-    _sphere$1.applyMatrix4(matrixWorld);
-    _sphere$1.radius += threshold;
-    if (raycaster.ray.intersectsSphere(_sphere$1) === false) return;
-    _inverseMatrix$1.copy(matrixWorld).invert();
-    _ray$1.copy(raycaster.ray).applyMatrix4(_inverseMatrix$1);
-    const localThreshold = threshold / ((this.scale.x + this.scale.y + this.scale.z) / 3);
-    const localThresholdSq = localThreshold * localThreshold;
-    const vStart = new Vector3();
-    const vEnd = new Vector3();
-    const interSegment = new Vector3();
-    const interRay = new Vector3();
-    const step = this.isLineSegments ? 2 : 1;
-    const index = geometry.index;
-    const attributes = geometry.attributes;
-    const positionAttribute = attributes.position;
-    if (index !== null) {
-      const start = Math.max(0, drawRange.start);
-      const end = Math.min(index.count, drawRange.start + drawRange.count);
-      for (let i = start, l = end - 1; i < l; i += step) {
-        const a = index.getX(i);
-        const b = index.getX(i + 1);
-        vStart.fromBufferAttribute(positionAttribute, a);
-        vEnd.fromBufferAttribute(positionAttribute, b);
-        const distSq = _ray$1.distanceSqToSegment(vStart, vEnd, interRay, interSegment);
-        if (distSq > localThresholdSq) continue;
-        interRay.applyMatrix4(this.matrixWorld);
-        const distance = raycaster.ray.origin.distanceTo(interRay);
-        if (distance < raycaster.near || distance > raycaster.far) continue;
-        intersects.push({
-          distance,
-          // What do we want? intersection point on the ray or on the segment??
-          // point: raycaster.ray.at( distance ),
-          point: interSegment.clone().applyMatrix4(this.matrixWorld),
-          index: i,
-          face: null,
-          faceIndex: null,
-          object: this
-        });
-      }
-    } else {
-      const start = Math.max(0, drawRange.start);
-      const end = Math.min(positionAttribute.count, drawRange.start + drawRange.count);
-      for (let i = start, l = end - 1; i < l; i += step) {
-        vStart.fromBufferAttribute(positionAttribute, i);
-        vEnd.fromBufferAttribute(positionAttribute, i + 1);
-        const distSq = _ray$1.distanceSqToSegment(vStart, vEnd, interRay, interSegment);
-        if (distSq > localThresholdSq) continue;
-        interRay.applyMatrix4(this.matrixWorld);
-        const distance = raycaster.ray.origin.distanceTo(interRay);
-        if (distance < raycaster.near || distance > raycaster.far) continue;
-        intersects.push({
-          distance,
-          // What do we want? intersection point on the ray or on the segment??
-          // point: raycaster.ray.at( distance ),
-          point: interSegment.clone().applyMatrix4(this.matrixWorld),
-          index: i,
-          face: null,
-          faceIndex: null,
-          object: this
-        });
-      }
-    }
-  }
-  updateMorphTargets() {
-    const geometry = this.geometry;
-    const morphAttributes = geometry.morphAttributes;
-    const keys = Object.keys(morphAttributes);
-    if (keys.length > 0) {
-      const morphAttribute = morphAttributes[keys[0]];
-      if (morphAttribute !== void 0) {
-        this.morphTargetInfluences = [];
-        this.morphTargetDictionary = {};
-        for (let m = 0, ml = morphAttribute.length; m < ml; m++) {
-          const name = morphAttribute[m].name || String(m);
-          this.morphTargetInfluences.push(0);
-          this.morphTargetDictionary[name] = m;
-        }
-      }
-    }
-  }
-};
-var _start = /* @__PURE__ */ new Vector3();
-var _end = /* @__PURE__ */ new Vector3();
-var LineSegments = class extends Line {
-  constructor(geometry, material) {
-    super(geometry, material);
-    this.isLineSegments = true;
-    this.type = "LineSegments";
-  }
-  computeLineDistances() {
-    const geometry = this.geometry;
-    if (geometry.index === null) {
-      const positionAttribute = geometry.attributes.position;
-      const lineDistances = [];
-      for (let i = 0, l = positionAttribute.count; i < l; i += 2) {
-        _start.fromBufferAttribute(positionAttribute, i);
-        _end.fromBufferAttribute(positionAttribute, i + 1);
-        lineDistances[i] = i === 0 ? 0 : lineDistances[i - 1];
-        lineDistances[i + 1] = lineDistances[i] + _start.distanceTo(_end);
-      }
-      geometry.setAttribute("lineDistance", new Float32BufferAttribute(lineDistances, 1));
-    } else {
-      console.warn("THREE.LineSegments.computeLineDistances(): Computation only possible with non-indexed BufferGeometry.");
-    }
+    if (source.center !== void 0) this.center.copy(source.center);
+    this.material = source.material;
     return this;
   }
 };
+function transformVertex(vertexPosition, mvPosition, center, scale, sin, cos) {
+  _alignedPosition.subVectors(vertexPosition, center).addScalar(0.5).multiply(scale);
+  if (sin !== void 0) {
+    _rotatedPosition.x = cos * _alignedPosition.x - sin * _alignedPosition.y;
+    _rotatedPosition.y = sin * _alignedPosition.x + cos * _alignedPosition.y;
+  } else {
+    _rotatedPosition.copy(_alignedPosition);
+  }
+  vertexPosition.copy(mvPosition);
+  vertexPosition.x += _rotatedPosition.x;
+  vertexPosition.y += _rotatedPosition.y;
+  vertexPosition.applyMatrix4(_viewWorldMatrix);
+}
 var PointsMaterial = class extends Material {
   constructor(parameters) {
     super();
@@ -18115,529 +18339,11 @@ function testPoint(point, index, localThresholdSq, matrixWorld, raycaster, inter
     });
   }
 }
-var PolyhedronGeometry = class _PolyhedronGeometry extends BufferGeometry {
-  constructor(vertices = [], indices = [], radius = 1, detail = 0) {
-    super();
-    this.type = "PolyhedronGeometry";
-    this.parameters = {
-      vertices,
-      indices,
-      radius,
-      detail
-    };
-    const vertexBuffer = [];
-    const uvBuffer = [];
-    subdivide(detail);
-    applyRadius(radius);
-    generateUVs();
-    this.setAttribute("position", new Float32BufferAttribute(vertexBuffer, 3));
-    this.setAttribute("normal", new Float32BufferAttribute(vertexBuffer.slice(), 3));
-    this.setAttribute("uv", new Float32BufferAttribute(uvBuffer, 2));
-    if (detail === 0) {
-      this.computeVertexNormals();
-    } else {
-      this.normalizeNormals();
-    }
-    function subdivide(detail2) {
-      const a = new Vector3();
-      const b = new Vector3();
-      const c = new Vector3();
-      for (let i = 0; i < indices.length; i += 3) {
-        getVertexByIndex(indices[i + 0], a);
-        getVertexByIndex(indices[i + 1], b);
-        getVertexByIndex(indices[i + 2], c);
-        subdivideFace(a, b, c, detail2);
-      }
-    }
-    function subdivideFace(a, b, c, detail2) {
-      const cols = detail2 + 1;
-      const v = [];
-      for (let i = 0; i <= cols; i++) {
-        v[i] = [];
-        const aj = a.clone().lerp(c, i / cols);
-        const bj = b.clone().lerp(c, i / cols);
-        const rows = cols - i;
-        for (let j = 0; j <= rows; j++) {
-          if (j === 0 && i === cols) {
-            v[i][j] = aj;
-          } else {
-            v[i][j] = aj.clone().lerp(bj, j / rows);
-          }
-        }
-      }
-      for (let i = 0; i < cols; i++) {
-        for (let j = 0; j < 2 * (cols - i) - 1; j++) {
-          const k = Math.floor(j / 2);
-          if (j % 2 === 0) {
-            pushVertex(v[i][k + 1]);
-            pushVertex(v[i + 1][k]);
-            pushVertex(v[i][k]);
-          } else {
-            pushVertex(v[i][k + 1]);
-            pushVertex(v[i + 1][k + 1]);
-            pushVertex(v[i + 1][k]);
-          }
-        }
-      }
-    }
-    function applyRadius(radius2) {
-      const vertex2 = new Vector3();
-      for (let i = 0; i < vertexBuffer.length; i += 3) {
-        vertex2.x = vertexBuffer[i + 0];
-        vertex2.y = vertexBuffer[i + 1];
-        vertex2.z = vertexBuffer[i + 2];
-        vertex2.normalize().multiplyScalar(radius2);
-        vertexBuffer[i + 0] = vertex2.x;
-        vertexBuffer[i + 1] = vertex2.y;
-        vertexBuffer[i + 2] = vertex2.z;
-      }
-    }
-    function generateUVs() {
-      const vertex2 = new Vector3();
-      for (let i = 0; i < vertexBuffer.length; i += 3) {
-        vertex2.x = vertexBuffer[i + 0];
-        vertex2.y = vertexBuffer[i + 1];
-        vertex2.z = vertexBuffer[i + 2];
-        const u = azimuth(vertex2) / 2 / Math.PI + 0.5;
-        const v = inclination(vertex2) / Math.PI + 0.5;
-        uvBuffer.push(u, 1 - v);
-      }
-      correctUVs();
-      correctSeam();
-    }
-    function correctSeam() {
-      for (let i = 0; i < uvBuffer.length; i += 6) {
-        const x0 = uvBuffer[i + 0];
-        const x1 = uvBuffer[i + 2];
-        const x2 = uvBuffer[i + 4];
-        const max = Math.max(x0, x1, x2);
-        const min = Math.min(x0, x1, x2);
-        if (max > 0.9 && min < 0.1) {
-          if (x0 < 0.2) uvBuffer[i + 0] += 1;
-          if (x1 < 0.2) uvBuffer[i + 2] += 1;
-          if (x2 < 0.2) uvBuffer[i + 4] += 1;
-        }
-      }
-    }
-    function pushVertex(vertex2) {
-      vertexBuffer.push(vertex2.x, vertex2.y, vertex2.z);
-    }
-    function getVertexByIndex(index, vertex2) {
-      const stride = index * 3;
-      vertex2.x = vertices[stride + 0];
-      vertex2.y = vertices[stride + 1];
-      vertex2.z = vertices[stride + 2];
-    }
-    function correctUVs() {
-      const a = new Vector3();
-      const b = new Vector3();
-      const c = new Vector3();
-      const centroid = new Vector3();
-      const uvA = new Vector2();
-      const uvB = new Vector2();
-      const uvC = new Vector2();
-      for (let i = 0, j = 0; i < vertexBuffer.length; i += 9, j += 6) {
-        a.set(vertexBuffer[i + 0], vertexBuffer[i + 1], vertexBuffer[i + 2]);
-        b.set(vertexBuffer[i + 3], vertexBuffer[i + 4], vertexBuffer[i + 5]);
-        c.set(vertexBuffer[i + 6], vertexBuffer[i + 7], vertexBuffer[i + 8]);
-        uvA.set(uvBuffer[j + 0], uvBuffer[j + 1]);
-        uvB.set(uvBuffer[j + 2], uvBuffer[j + 3]);
-        uvC.set(uvBuffer[j + 4], uvBuffer[j + 5]);
-        centroid.copy(a).add(b).add(c).divideScalar(3);
-        const azi = azimuth(centroid);
-        correctUV(uvA, j + 0, a, azi);
-        correctUV(uvB, j + 2, b, azi);
-        correctUV(uvC, j + 4, c, azi);
-      }
-    }
-    function correctUV(uv, stride, vector, azimuth2) {
-      if (azimuth2 < 0 && uv.x === 1) {
-        uvBuffer[stride] = uv.x - 1;
-      }
-      if (vector.x === 0 && vector.z === 0) {
-        uvBuffer[stride] = azimuth2 / 2 / Math.PI + 0.5;
-      }
-    }
-    function azimuth(vector) {
-      return Math.atan2(vector.z, -vector.x);
-    }
-    function inclination(vector) {
-      return Math.atan2(-vector.y, Math.sqrt(vector.x * vector.x + vector.z * vector.z));
-    }
-  }
-  copy(source) {
-    super.copy(source);
-    this.parameters = Object.assign({}, source.parameters);
-    return this;
-  }
-  static fromJSON(data) {
-    return new _PolyhedronGeometry(data.vertices, data.indices, data.radius, data.details);
-  }
-};
-var DodecahedronGeometry = class _DodecahedronGeometry extends PolyhedronGeometry {
-  constructor(radius = 1, detail = 0) {
-    const t = (1 + Math.sqrt(5)) / 2;
-    const r = 1 / t;
-    const vertices = [
-      // (±1, ±1, ±1)
-      -1,
-      -1,
-      -1,
-      -1,
-      -1,
-      1,
-      -1,
-      1,
-      -1,
-      -1,
-      1,
-      1,
-      1,
-      -1,
-      -1,
-      1,
-      -1,
-      1,
-      1,
-      1,
-      -1,
-      1,
-      1,
-      1,
-      // (0, ±1/φ, ±φ)
-      0,
-      -r,
-      -t,
-      0,
-      -r,
-      t,
-      0,
-      r,
-      -t,
-      0,
-      r,
-      t,
-      // (±1/φ, ±φ, 0)
-      -r,
-      -t,
-      0,
-      -r,
-      t,
-      0,
-      r,
-      -t,
-      0,
-      r,
-      t,
-      0,
-      // (±φ, 0, ±1/φ)
-      -t,
-      0,
-      -r,
-      t,
-      0,
-      -r,
-      -t,
-      0,
-      r,
-      t,
-      0,
-      r
-    ];
-    const indices = [
-      3,
-      11,
-      7,
-      3,
-      7,
-      15,
-      3,
-      15,
-      13,
-      7,
-      19,
-      17,
-      7,
-      17,
-      6,
-      7,
-      6,
-      15,
-      17,
-      4,
-      8,
-      17,
-      8,
-      10,
-      17,
-      10,
-      6,
-      8,
-      0,
-      16,
-      8,
-      16,
-      2,
-      8,
-      2,
-      10,
-      0,
-      12,
-      1,
-      0,
-      1,
-      18,
-      0,
-      18,
-      16,
-      6,
-      10,
-      2,
-      6,
-      2,
-      13,
-      6,
-      13,
-      15,
-      2,
-      16,
-      18,
-      2,
-      18,
-      3,
-      2,
-      3,
-      13,
-      18,
-      1,
-      9,
-      18,
-      9,
-      11,
-      18,
-      11,
-      3,
-      4,
-      14,
-      12,
-      4,
-      12,
-      0,
-      4,
-      0,
-      8,
-      11,
-      9,
-      5,
-      11,
-      5,
-      19,
-      11,
-      19,
-      7,
-      19,
-      5,
-      14,
-      19,
-      14,
-      4,
-      19,
-      4,
-      17,
-      1,
-      12,
-      14,
-      1,
-      14,
-      5,
-      1,
-      5,
-      9
-    ];
-    super(vertices, indices, radius, detail);
-    this.type = "DodecahedronGeometry";
-    this.parameters = {
-      radius,
-      detail
-    };
-  }
-  static fromJSON(data) {
-    return new _DodecahedronGeometry(data.radius, data.detail);
-  }
-};
-var IcosahedronGeometry = class _IcosahedronGeometry extends PolyhedronGeometry {
-  constructor(radius = 1, detail = 0) {
-    const t = (1 + Math.sqrt(5)) / 2;
-    const vertices = [
-      -1,
-      t,
-      0,
-      1,
-      t,
-      0,
-      -1,
-      -t,
-      0,
-      1,
-      -t,
-      0,
-      0,
-      -1,
-      t,
-      0,
-      1,
-      t,
-      0,
-      -1,
-      -t,
-      0,
-      1,
-      -t,
-      t,
-      0,
-      -1,
-      t,
-      0,
-      1,
-      -t,
-      0,
-      -1,
-      -t,
-      0,
-      1
-    ];
-    const indices = [
-      0,
-      11,
-      5,
-      0,
-      5,
-      1,
-      0,
-      1,
-      7,
-      0,
-      7,
-      10,
-      0,
-      10,
-      11,
-      1,
-      5,
-      9,
-      5,
-      11,
-      4,
-      11,
-      10,
-      2,
-      10,
-      7,
-      6,
-      7,
-      1,
-      8,
-      3,
-      9,
-      4,
-      3,
-      4,
-      2,
-      3,
-      2,
-      6,
-      3,
-      6,
-      8,
-      3,
-      8,
-      9,
-      4,
-      9,
-      5,
-      2,
-      4,
-      11,
-      6,
-      2,
-      10,
-      8,
-      6,
-      7,
-      9,
-      8,
-      1
-    ];
-    super(vertices, indices, radius, detail);
-    this.type = "IcosahedronGeometry";
-    this.parameters = {
-      radius,
-      detail
-    };
-  }
-  static fromJSON(data) {
-    return new _IcosahedronGeometry(data.radius, data.detail);
-  }
-};
-var RingGeometry = class _RingGeometry extends BufferGeometry {
-  constructor(innerRadius = 0.5, outerRadius = 1, thetaSegments = 32, phiSegments = 1, thetaStart = 0, thetaLength = Math.PI * 2) {
-    super();
-    this.type = "RingGeometry";
-    this.parameters = {
-      innerRadius,
-      outerRadius,
-      thetaSegments,
-      phiSegments,
-      thetaStart,
-      thetaLength
-    };
-    thetaSegments = Math.max(3, thetaSegments);
-    phiSegments = Math.max(1, phiSegments);
-    const indices = [];
-    const vertices = [];
-    const normals = [];
-    const uvs = [];
-    let radius = innerRadius;
-    const radiusStep = (outerRadius - innerRadius) / phiSegments;
-    const vertex2 = new Vector3();
-    const uv = new Vector2();
-    for (let j = 0; j <= phiSegments; j++) {
-      for (let i = 0; i <= thetaSegments; i++) {
-        const segment = thetaStart + i / thetaSegments * thetaLength;
-        vertex2.x = radius * Math.cos(segment);
-        vertex2.y = radius * Math.sin(segment);
-        vertices.push(vertex2.x, vertex2.y, vertex2.z);
-        normals.push(0, 0, 1);
-        uv.x = (vertex2.x / outerRadius + 1) / 2;
-        uv.y = (vertex2.y / outerRadius + 1) / 2;
-        uvs.push(uv.x, uv.y);
-      }
-      radius += radiusStep;
-    }
-    for (let j = 0; j < phiSegments; j++) {
-      const thetaSegmentLevel = j * (thetaSegments + 1);
-      for (let i = 0; i < thetaSegments; i++) {
-        const segment = i + thetaSegmentLevel;
-        const a = segment;
-        const b = segment + thetaSegments + 1;
-        const c = segment + thetaSegments + 2;
-        const d = segment + 1;
-        indices.push(a, b, d);
-        indices.push(b, c, d);
-      }
-    }
-    this.setIndex(indices);
-    this.setAttribute("position", new Float32BufferAttribute(vertices, 3));
-    this.setAttribute("normal", new Float32BufferAttribute(normals, 3));
-    this.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
-  }
-  copy(source) {
-    super.copy(source);
-    this.parameters = Object.assign({}, source.parameters);
-    return this;
-  }
-  static fromJSON(data) {
-    return new _RingGeometry(data.innerRadius, data.outerRadius, data.thetaSegments, data.phiSegments, data.thetaStart, data.thetaLength);
+var CanvasTexture = class extends Texture {
+  constructor(canvas, mapping, wrapS, wrapT, magFilter, minFilter, format, type, anisotropy) {
+    super(canvas, mapping, wrapS, wrapT, magFilter, minFilter, format, type, anisotropy);
+    this.isCanvasTexture = true;
+    this.needsUpdate = true;
   }
 };
 var SphereGeometry = class _SphereGeometry extends BufferGeometry {
@@ -18710,77 +18416,6 @@ var SphereGeometry = class _SphereGeometry extends BufferGeometry {
     return new _SphereGeometry(data.radius, data.widthSegments, data.heightSegments, data.phiStart, data.phiLength, data.thetaStart, data.thetaLength);
   }
 };
-var WireframeGeometry = class extends BufferGeometry {
-  constructor(geometry = null) {
-    super();
-    this.type = "WireframeGeometry";
-    this.parameters = {
-      geometry
-    };
-    if (geometry !== null) {
-      const vertices = [];
-      const edges = /* @__PURE__ */ new Set();
-      const start = new Vector3();
-      const end = new Vector3();
-      if (geometry.index !== null) {
-        const position = geometry.attributes.position;
-        const indices = geometry.index;
-        let groups = geometry.groups;
-        if (groups.length === 0) {
-          groups = [{ start: 0, count: indices.count, materialIndex: 0 }];
-        }
-        for (let o = 0, ol = groups.length; o < ol; ++o) {
-          const group = groups[o];
-          const groupStart = group.start;
-          const groupCount = group.count;
-          for (let i = groupStart, l = groupStart + groupCount; i < l; i += 3) {
-            for (let j = 0; j < 3; j++) {
-              const index1 = indices.getX(i + j);
-              const index2 = indices.getX(i + (j + 1) % 3);
-              start.fromBufferAttribute(position, index1);
-              end.fromBufferAttribute(position, index2);
-              if (isUniqueEdge(start, end, edges) === true) {
-                vertices.push(start.x, start.y, start.z);
-                vertices.push(end.x, end.y, end.z);
-              }
-            }
-          }
-        }
-      } else {
-        const position = geometry.attributes.position;
-        for (let i = 0, l = position.count / 3; i < l; i++) {
-          for (let j = 0; j < 3; j++) {
-            const index1 = 3 * i + j;
-            const index2 = 3 * i + (j + 1) % 3;
-            start.fromBufferAttribute(position, index1);
-            end.fromBufferAttribute(position, index2);
-            if (isUniqueEdge(start, end, edges) === true) {
-              vertices.push(start.x, start.y, start.z);
-              vertices.push(end.x, end.y, end.z);
-            }
-          }
-        }
-      }
-      this.setAttribute("position", new Float32BufferAttribute(vertices, 3));
-    }
-  }
-  copy(source) {
-    super.copy(source);
-    this.parameters = Object.assign({}, source.parameters);
-    return this;
-  }
-};
-function isUniqueEdge(start, end, edges) {
-  const hash1 = `${start.x},${start.y},${start.z}-${end.x},${end.y},${end.z}`;
-  const hash2 = `${end.x},${end.y},${end.z}-${start.x},${start.y},${start.z}`;
-  if (edges.has(hash1) === true || edges.has(hash2) === true) {
-    return false;
-  } else {
-    edges.add(hash1);
-    edges.add(hash2);
-    return true;
-  }
-}
 function convertArray(array, type, forceClone) {
   if (!array || // let 'undefined' and 'null' pass
   !forceClone && array.constructor === type) return array;
@@ -19361,234 +18996,6 @@ var Loader = class {
   }
 };
 Loader.DEFAULT_MATERIAL_NAME = "__DEFAULT";
-var Light = class extends Object3D {
-  constructor(color, intensity = 1) {
-    super();
-    this.isLight = true;
-    this.type = "Light";
-    this.color = new Color(color);
-    this.intensity = intensity;
-  }
-  dispose() {
-  }
-  copy(source, recursive) {
-    super.copy(source, recursive);
-    this.color.copy(source.color);
-    this.intensity = source.intensity;
-    return this;
-  }
-  toJSON(meta) {
-    const data = super.toJSON(meta);
-    data.object.color = this.color.getHex();
-    data.object.intensity = this.intensity;
-    if (this.groundColor !== void 0) data.object.groundColor = this.groundColor.getHex();
-    if (this.distance !== void 0) data.object.distance = this.distance;
-    if (this.angle !== void 0) data.object.angle = this.angle;
-    if (this.decay !== void 0) data.object.decay = this.decay;
-    if (this.penumbra !== void 0) data.object.penumbra = this.penumbra;
-    if (this.shadow !== void 0) data.object.shadow = this.shadow.toJSON();
-    return data;
-  }
-};
-var _projScreenMatrix$1 = /* @__PURE__ */ new Matrix4();
-var _lightPositionWorld$1 = /* @__PURE__ */ new Vector3();
-var _lookTarget$1 = /* @__PURE__ */ new Vector3();
-var LightShadow = class {
-  constructor(camera) {
-    this.camera = camera;
-    this.bias = 0;
-    this.normalBias = 0;
-    this.radius = 1;
-    this.blurSamples = 8;
-    this.mapSize = new Vector2(512, 512);
-    this.map = null;
-    this.mapPass = null;
-    this.matrix = new Matrix4();
-    this.autoUpdate = true;
-    this.needsUpdate = false;
-    this._frustum = new Frustum();
-    this._frameExtents = new Vector2(1, 1);
-    this._viewportCount = 1;
-    this._viewports = [
-      new Vector4(0, 0, 1, 1)
-    ];
-  }
-  getViewportCount() {
-    return this._viewportCount;
-  }
-  getFrustum() {
-    return this._frustum;
-  }
-  updateMatrices(light) {
-    const shadowCamera = this.camera;
-    const shadowMatrix = this.matrix;
-    _lightPositionWorld$1.setFromMatrixPosition(light.matrixWorld);
-    shadowCamera.position.copy(_lightPositionWorld$1);
-    _lookTarget$1.setFromMatrixPosition(light.target.matrixWorld);
-    shadowCamera.lookAt(_lookTarget$1);
-    shadowCamera.updateMatrixWorld();
-    _projScreenMatrix$1.multiplyMatrices(shadowCamera.projectionMatrix, shadowCamera.matrixWorldInverse);
-    this._frustum.setFromProjectionMatrix(_projScreenMatrix$1);
-    shadowMatrix.set(
-      0.5,
-      0,
-      0,
-      0.5,
-      0,
-      0.5,
-      0,
-      0.5,
-      0,
-      0,
-      0.5,
-      0.5,
-      0,
-      0,
-      0,
-      1
-    );
-    shadowMatrix.multiply(_projScreenMatrix$1);
-  }
-  getViewport(viewportIndex) {
-    return this._viewports[viewportIndex];
-  }
-  getFrameExtents() {
-    return this._frameExtents;
-  }
-  dispose() {
-    if (this.map) {
-      this.map.dispose();
-    }
-    if (this.mapPass) {
-      this.mapPass.dispose();
-    }
-  }
-  copy(source) {
-    this.camera = source.camera.clone();
-    this.bias = source.bias;
-    this.radius = source.radius;
-    this.mapSize.copy(source.mapSize);
-    return this;
-  }
-  clone() {
-    return new this.constructor().copy(this);
-  }
-  toJSON() {
-    const object = {};
-    if (this.bias !== 0) object.bias = this.bias;
-    if (this.normalBias !== 0) object.normalBias = this.normalBias;
-    if (this.radius !== 1) object.radius = this.radius;
-    if (this.mapSize.x !== 512 || this.mapSize.y !== 512) object.mapSize = this.mapSize.toArray();
-    object.camera = this.camera.toJSON(false).object;
-    delete object.camera.matrix;
-    return object;
-  }
-};
-var _projScreenMatrix = /* @__PURE__ */ new Matrix4();
-var _lightPositionWorld = /* @__PURE__ */ new Vector3();
-var _lookTarget = /* @__PURE__ */ new Vector3();
-var PointLightShadow = class extends LightShadow {
-  constructor() {
-    super(new PerspectiveCamera(90, 1, 0.5, 500));
-    this.isPointLightShadow = true;
-    this._frameExtents = new Vector2(4, 2);
-    this._viewportCount = 6;
-    this._viewports = [
-      // These viewports map a cube-map onto a 2D texture with the
-      // following orientation:
-      //
-      //  xzXZ
-      //   y Y
-      //
-      // X - Positive x direction
-      // x - Negative x direction
-      // Y - Positive y direction
-      // y - Negative y direction
-      // Z - Positive z direction
-      // z - Negative z direction
-      // positive X
-      new Vector4(2, 1, 1, 1),
-      // negative X
-      new Vector4(0, 1, 1, 1),
-      // positive Z
-      new Vector4(3, 1, 1, 1),
-      // negative Z
-      new Vector4(1, 1, 1, 1),
-      // positive Y
-      new Vector4(3, 0, 1, 1),
-      // negative Y
-      new Vector4(1, 0, 1, 1)
-    ];
-    this._cubeDirections = [
-      new Vector3(1, 0, 0),
-      new Vector3(-1, 0, 0),
-      new Vector3(0, 0, 1),
-      new Vector3(0, 0, -1),
-      new Vector3(0, 1, 0),
-      new Vector3(0, -1, 0)
-    ];
-    this._cubeUps = [
-      new Vector3(0, 1, 0),
-      new Vector3(0, 1, 0),
-      new Vector3(0, 1, 0),
-      new Vector3(0, 1, 0),
-      new Vector3(0, 0, 1),
-      new Vector3(0, 0, -1)
-    ];
-  }
-  updateMatrices(light, viewportIndex = 0) {
-    const camera = this.camera;
-    const shadowMatrix = this.matrix;
-    const far = light.distance || camera.far;
-    if (far !== camera.far) {
-      camera.far = far;
-      camera.updateProjectionMatrix();
-    }
-    _lightPositionWorld.setFromMatrixPosition(light.matrixWorld);
-    camera.position.copy(_lightPositionWorld);
-    _lookTarget.copy(camera.position);
-    _lookTarget.add(this._cubeDirections[viewportIndex]);
-    camera.up.copy(this._cubeUps[viewportIndex]);
-    camera.lookAt(_lookTarget);
-    camera.updateMatrixWorld();
-    shadowMatrix.makeTranslation(-_lightPositionWorld.x, -_lightPositionWorld.y, -_lightPositionWorld.z);
-    _projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    this._frustum.setFromProjectionMatrix(_projScreenMatrix);
-  }
-};
-var PointLight = class extends Light {
-  constructor(color, intensity, distance = 0, decay = 2) {
-    super(color, intensity);
-    this.isPointLight = true;
-    this.type = "PointLight";
-    this.distance = distance;
-    this.decay = decay;
-    this.shadow = new PointLightShadow();
-  }
-  get power() {
-    return this.intensity * 4 * Math.PI;
-  }
-  set power(power) {
-    this.intensity = power / (4 * Math.PI);
-  }
-  dispose() {
-    this.shadow.dispose();
-  }
-  copy(source, recursive) {
-    super.copy(source, recursive);
-    this.distance = source.distance;
-    this.decay = source.decay;
-    this.shadow = source.shadow.clone();
-    return this;
-  }
-};
-var AmbientLight = class extends Light {
-  constructor(color, intensity) {
-    super(color, intensity);
-    this.isAmbientLight = true;
-    this.type = "AmbientLight";
-  }
-};
 var Clock = class {
   constructor(autoStart = true) {
     this.autoStart = autoStart;
@@ -20812,1208 +20219,626 @@ var OrbitControls = class extends EventDispatcher {
   }
 };
 
-// node_modules/three/examples/jsm/shaders/CopyShader.js
-var CopyShader = {
-  name: "CopyShader",
-  uniforms: {
-    "tDiffuse": { value: null },
-    "opacity": { value: 1 }
-  },
-  vertexShader: (
-    /* glsl */
-    `
-
-		varying vec2 vUv;
-
-		void main() {
-
-			vUv = uv;
-			gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-
-		}`
-  ),
-  fragmentShader: (
-    /* glsl */
-    `
-
-		uniform float opacity;
-
-		uniform sampler2D tDiffuse;
-
-		varying vec2 vUv;
-
-		void main() {
-
-			vec4 texel = texture2D( tDiffuse, vUv );
-			gl_FragColor = opacity * texel;
-
-
-		}`
-  )
-};
-
-// node_modules/three/examples/jsm/postprocessing/Pass.js
-var Pass = class {
-  constructor() {
-    this.isPass = true;
-    this.enabled = true;
-    this.needsSwap = true;
-    this.clear = false;
-    this.renderToScreen = false;
-  }
-  setSize() {
-  }
-  render() {
-    console.error("THREE.Pass: .render() must be implemented in derived pass.");
-  }
-  dispose() {
-  }
-};
-var _camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
-var FullscreenTriangleGeometry = class extends BufferGeometry {
-  constructor() {
-    super();
-    this.setAttribute("position", new Float32BufferAttribute([-1, 3, 0, -1, -1, 0, 3, -1, 0], 3));
-    this.setAttribute("uv", new Float32BufferAttribute([0, 2, 0, 0, 2, 0], 2));
-  }
-};
-var _geometry = new FullscreenTriangleGeometry();
-var FullScreenQuad = class {
-  constructor(material) {
-    this._mesh = new Mesh(_geometry, material);
-  }
-  dispose() {
-    this._mesh.geometry.dispose();
-  }
-  render(renderer) {
-    renderer.render(this._mesh, _camera);
-  }
-  get material() {
-    return this._mesh.material;
-  }
-  set material(value) {
-    this._mesh.material = value;
-  }
-};
-
-// node_modules/three/examples/jsm/postprocessing/ShaderPass.js
-var ShaderPass = class extends Pass {
-  constructor(shader, textureID) {
-    super();
-    this.textureID = textureID !== void 0 ? textureID : "tDiffuse";
-    if (shader instanceof ShaderMaterial) {
-      this.uniforms = shader.uniforms;
-      this.material = shader;
-    } else if (shader) {
-      this.uniforms = UniformsUtils.clone(shader.uniforms);
-      this.material = new ShaderMaterial({
-        name: shader.name !== void 0 ? shader.name : "unspecified",
-        defines: Object.assign({}, shader.defines),
-        uniforms: this.uniforms,
-        vertexShader: shader.vertexShader,
-        fragmentShader: shader.fragmentShader
-      });
-    }
-    this.fsQuad = new FullScreenQuad(this.material);
-  }
-  render(renderer, writeBuffer, readBuffer) {
-    if (this.uniforms[this.textureID]) {
-      this.uniforms[this.textureID].value = readBuffer.texture;
-    }
-    this.fsQuad.material = this.material;
-    if (this.renderToScreen) {
-      renderer.setRenderTarget(null);
-      this.fsQuad.render(renderer);
-    } else {
-      renderer.setRenderTarget(writeBuffer);
-      if (this.clear) renderer.clear(renderer.autoClearColor, renderer.autoClearDepth, renderer.autoClearStencil);
-      this.fsQuad.render(renderer);
-    }
-  }
-  dispose() {
-    this.material.dispose();
-    this.fsQuad.dispose();
-  }
-};
-
-// node_modules/three/examples/jsm/postprocessing/MaskPass.js
-var MaskPass = class extends Pass {
-  constructor(scene, camera) {
-    super();
-    this.scene = scene;
-    this.camera = camera;
-    this.clear = true;
-    this.needsSwap = false;
-    this.inverse = false;
-  }
-  render(renderer, writeBuffer, readBuffer) {
-    const context = renderer.getContext();
-    const state = renderer.state;
-    state.buffers.color.setMask(false);
-    state.buffers.depth.setMask(false);
-    state.buffers.color.setLocked(true);
-    state.buffers.depth.setLocked(true);
-    let writeValue, clearValue;
-    if (this.inverse) {
-      writeValue = 0;
-      clearValue = 1;
-    } else {
-      writeValue = 1;
-      clearValue = 0;
-    }
-    state.buffers.stencil.setTest(true);
-    state.buffers.stencil.setOp(context.REPLACE, context.REPLACE, context.REPLACE);
-    state.buffers.stencil.setFunc(context.ALWAYS, writeValue, 4294967295);
-    state.buffers.stencil.setClear(clearValue);
-    state.buffers.stencil.setLocked(true);
-    renderer.setRenderTarget(readBuffer);
-    if (this.clear) renderer.clear();
-    renderer.render(this.scene, this.camera);
-    renderer.setRenderTarget(writeBuffer);
-    if (this.clear) renderer.clear();
-    renderer.render(this.scene, this.camera);
-    state.buffers.color.setLocked(false);
-    state.buffers.depth.setLocked(false);
-    state.buffers.color.setMask(true);
-    state.buffers.depth.setMask(true);
-    state.buffers.stencil.setLocked(false);
-    state.buffers.stencil.setFunc(context.EQUAL, 1, 4294967295);
-    state.buffers.stencil.setOp(context.KEEP, context.KEEP, context.KEEP);
-    state.buffers.stencil.setLocked(true);
-  }
-};
-var ClearMaskPass = class extends Pass {
-  constructor() {
-    super();
-    this.needsSwap = false;
-  }
-  render(renderer) {
-    renderer.state.buffers.stencil.setLocked(false);
-    renderer.state.buffers.stencil.setTest(false);
-  }
-};
-
-// node_modules/three/examples/jsm/postprocessing/EffectComposer.js
-var EffectComposer = class {
-  constructor(renderer, renderTarget) {
-    this.renderer = renderer;
-    this._pixelRatio = renderer.getPixelRatio();
-    if (renderTarget === void 0) {
-      const size = renderer.getSize(new Vector2());
-      this._width = size.width;
-      this._height = size.height;
-      renderTarget = new WebGLRenderTarget(this._width * this._pixelRatio, this._height * this._pixelRatio, { type: HalfFloatType });
-      renderTarget.texture.name = "EffectComposer.rt1";
-    } else {
-      this._width = renderTarget.width;
-      this._height = renderTarget.height;
-    }
-    this.renderTarget1 = renderTarget;
-    this.renderTarget2 = renderTarget.clone();
-    this.renderTarget2.texture.name = "EffectComposer.rt2";
-    this.writeBuffer = this.renderTarget1;
-    this.readBuffer = this.renderTarget2;
-    this.renderToScreen = true;
-    this.passes = [];
-    this.copyPass = new ShaderPass(CopyShader);
-    this.copyPass.material.blending = NoBlending;
-    this.clock = new Clock();
-  }
-  swapBuffers() {
-    const tmp = this.readBuffer;
-    this.readBuffer = this.writeBuffer;
-    this.writeBuffer = tmp;
-  }
-  addPass(pass) {
-    this.passes.push(pass);
-    pass.setSize(this._width * this._pixelRatio, this._height * this._pixelRatio);
-  }
-  insertPass(pass, index) {
-    this.passes.splice(index, 0, pass);
-    pass.setSize(this._width * this._pixelRatio, this._height * this._pixelRatio);
-  }
-  removePass(pass) {
-    const index = this.passes.indexOf(pass);
-    if (index !== -1) {
-      this.passes.splice(index, 1);
-    }
-  }
-  isLastEnabledPass(passIndex) {
-    for (let i = passIndex + 1; i < this.passes.length; i++) {
-      if (this.passes[i].enabled) {
-        return false;
-      }
-    }
-    return true;
-  }
-  render(deltaTime) {
-    if (deltaTime === void 0) {
-      deltaTime = this.clock.getDelta();
-    }
-    const currentRenderTarget = this.renderer.getRenderTarget();
-    let maskActive = false;
-    for (let i = 0, il = this.passes.length; i < il; i++) {
-      const pass = this.passes[i];
-      if (pass.enabled === false) continue;
-      pass.renderToScreen = this.renderToScreen && this.isLastEnabledPass(i);
-      pass.render(this.renderer, this.writeBuffer, this.readBuffer, deltaTime, maskActive);
-      if (pass.needsSwap) {
-        if (maskActive) {
-          const context = this.renderer.getContext();
-          const stencil = this.renderer.state.buffers.stencil;
-          stencil.setFunc(context.NOTEQUAL, 1, 4294967295);
-          this.copyPass.render(this.renderer, this.writeBuffer, this.readBuffer, deltaTime);
-          stencil.setFunc(context.EQUAL, 1, 4294967295);
-        }
-        this.swapBuffers();
-      }
-      if (MaskPass !== void 0) {
-        if (pass instanceof MaskPass) {
-          maskActive = true;
-        } else if (pass instanceof ClearMaskPass) {
-          maskActive = false;
-        }
-      }
-    }
-    this.renderer.setRenderTarget(currentRenderTarget);
-  }
-  reset(renderTarget) {
-    if (renderTarget === void 0) {
-      const size = this.renderer.getSize(new Vector2());
-      this._pixelRatio = this.renderer.getPixelRatio();
-      this._width = size.width;
-      this._height = size.height;
-      renderTarget = this.renderTarget1.clone();
-      renderTarget.setSize(this._width * this._pixelRatio, this._height * this._pixelRatio);
-    }
-    this.renderTarget1.dispose();
-    this.renderTarget2.dispose();
-    this.renderTarget1 = renderTarget;
-    this.renderTarget2 = renderTarget.clone();
-    this.writeBuffer = this.renderTarget1;
-    this.readBuffer = this.renderTarget2;
-  }
-  setSize(width, height) {
-    this._width = width;
-    this._height = height;
-    const effectiveWidth = this._width * this._pixelRatio;
-    const effectiveHeight = this._height * this._pixelRatio;
-    this.renderTarget1.setSize(effectiveWidth, effectiveHeight);
-    this.renderTarget2.setSize(effectiveWidth, effectiveHeight);
-    for (let i = 0; i < this.passes.length; i++) {
-      this.passes[i].setSize(effectiveWidth, effectiveHeight);
-    }
-  }
-  setPixelRatio(pixelRatio) {
-    this._pixelRatio = pixelRatio;
-    this.setSize(this._width, this._height);
-  }
-  dispose() {
-    this.renderTarget1.dispose();
-    this.renderTarget2.dispose();
-    this.copyPass.dispose();
-  }
-};
-
-// node_modules/three/examples/jsm/postprocessing/RenderPass.js
-var RenderPass = class extends Pass {
-  constructor(scene, camera, overrideMaterial = null, clearColor = null, clearAlpha = null) {
-    super();
-    this.scene = scene;
-    this.camera = camera;
-    this.overrideMaterial = overrideMaterial;
-    this.clearColor = clearColor;
-    this.clearAlpha = clearAlpha;
-    this.clear = true;
-    this.clearDepth = false;
-    this.needsSwap = false;
-    this._oldClearColor = new Color();
-  }
-  render(renderer, writeBuffer, readBuffer) {
-    const oldAutoClear = renderer.autoClear;
-    renderer.autoClear = false;
-    let oldClearAlpha, oldOverrideMaterial;
-    if (this.overrideMaterial !== null) {
-      oldOverrideMaterial = this.scene.overrideMaterial;
-      this.scene.overrideMaterial = this.overrideMaterial;
-    }
-    if (this.clearColor !== null) {
-      renderer.getClearColor(this._oldClearColor);
-      renderer.setClearColor(this.clearColor);
-    }
-    if (this.clearAlpha !== null) {
-      oldClearAlpha = renderer.getClearAlpha();
-      renderer.setClearAlpha(this.clearAlpha);
-    }
-    if (this.clearDepth == true) {
-      renderer.clearDepth();
-    }
-    renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
-    if (this.clear === true) {
-      renderer.clear(renderer.autoClearColor, renderer.autoClearDepth, renderer.autoClearStencil);
-    }
-    renderer.render(this.scene, this.camera);
-    if (this.clearColor !== null) {
-      renderer.setClearColor(this._oldClearColor);
-    }
-    if (this.clearAlpha !== null) {
-      renderer.setClearAlpha(oldClearAlpha);
-    }
-    if (this.overrideMaterial !== null) {
-      this.scene.overrideMaterial = oldOverrideMaterial;
-    }
-    renderer.autoClear = oldAutoClear;
-  }
-};
-
-// node_modules/three/examples/jsm/shaders/LuminosityHighPassShader.js
-var LuminosityHighPassShader = {
-  name: "LuminosityHighPassShader",
-  shaderID: "luminosityHighPass",
-  uniforms: {
-    "tDiffuse": { value: null },
-    "luminosityThreshold": { value: 1 },
-    "smoothWidth": { value: 1 },
-    "defaultColor": { value: new Color(0) },
-    "defaultOpacity": { value: 0 }
-  },
-  vertexShader: (
-    /* glsl */
-    `
-
-		varying vec2 vUv;
-
-		void main() {
-
-			vUv = uv;
-
-			gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-
-		}`
-  ),
-  fragmentShader: (
-    /* glsl */
-    `
-
-		uniform sampler2D tDiffuse;
-		uniform vec3 defaultColor;
-		uniform float defaultOpacity;
-		uniform float luminosityThreshold;
-		uniform float smoothWidth;
-
-		varying vec2 vUv;
-
-		void main() {
-
-			vec4 texel = texture2D( tDiffuse, vUv );
-
-			vec3 luma = vec3( 0.299, 0.587, 0.114 );
-
-			float v = dot( texel.xyz, luma );
-
-			vec4 outputColor = vec4( defaultColor.rgb, defaultOpacity );
-
-			float alpha = smoothstep( luminosityThreshold, luminosityThreshold + smoothWidth, v );
-
-			gl_FragColor = mix( outputColor, texel, alpha );
-
-		}`
-  )
-};
-
-// node_modules/three/examples/jsm/postprocessing/UnrealBloomPass.js
-var UnrealBloomPass = class _UnrealBloomPass extends Pass {
-  constructor(resolution, strength, radius, threshold) {
-    super();
-    this.strength = strength !== void 0 ? strength : 1;
-    this.radius = radius;
-    this.threshold = threshold;
-    this.resolution = resolution !== void 0 ? new Vector2(resolution.x, resolution.y) : new Vector2(256, 256);
-    this.clearColor = new Color(0, 0, 0);
-    this.renderTargetsHorizontal = [];
-    this.renderTargetsVertical = [];
-    this.nMips = 5;
-    let resx = Math.round(this.resolution.x / 2);
-    let resy = Math.round(this.resolution.y / 2);
-    this.renderTargetBright = new WebGLRenderTarget(resx, resy, { type: HalfFloatType });
-    this.renderTargetBright.texture.name = "UnrealBloomPass.bright";
-    this.renderTargetBright.texture.generateMipmaps = false;
-    for (let i = 0; i < this.nMips; i++) {
-      const renderTargetHorizonal = new WebGLRenderTarget(resx, resy, { type: HalfFloatType });
-      renderTargetHorizonal.texture.name = "UnrealBloomPass.h" + i;
-      renderTargetHorizonal.texture.generateMipmaps = false;
-      this.renderTargetsHorizontal.push(renderTargetHorizonal);
-      const renderTargetVertical = new WebGLRenderTarget(resx, resy, { type: HalfFloatType });
-      renderTargetVertical.texture.name = "UnrealBloomPass.v" + i;
-      renderTargetVertical.texture.generateMipmaps = false;
-      this.renderTargetsVertical.push(renderTargetVertical);
-      resx = Math.round(resx / 2);
-      resy = Math.round(resy / 2);
-    }
-    const highPassShader = LuminosityHighPassShader;
-    this.highPassUniforms = UniformsUtils.clone(highPassShader.uniforms);
-    this.highPassUniforms["luminosityThreshold"].value = threshold;
-    this.highPassUniforms["smoothWidth"].value = 0.01;
-    this.materialHighPassFilter = new ShaderMaterial({
-      uniforms: this.highPassUniforms,
-      vertexShader: highPassShader.vertexShader,
-      fragmentShader: highPassShader.fragmentShader
-    });
-    this.separableBlurMaterials = [];
-    const kernelSizeArray = [3, 5, 7, 9, 11];
-    resx = Math.round(this.resolution.x / 2);
-    resy = Math.round(this.resolution.y / 2);
-    for (let i = 0; i < this.nMips; i++) {
-      this.separableBlurMaterials.push(this.getSeperableBlurMaterial(kernelSizeArray[i]));
-      this.separableBlurMaterials[i].uniforms["invSize"].value = new Vector2(1 / resx, 1 / resy);
-      resx = Math.round(resx / 2);
-      resy = Math.round(resy / 2);
-    }
-    this.compositeMaterial = this.getCompositeMaterial(this.nMips);
-    this.compositeMaterial.uniforms["blurTexture1"].value = this.renderTargetsVertical[0].texture;
-    this.compositeMaterial.uniforms["blurTexture2"].value = this.renderTargetsVertical[1].texture;
-    this.compositeMaterial.uniforms["blurTexture3"].value = this.renderTargetsVertical[2].texture;
-    this.compositeMaterial.uniforms["blurTexture4"].value = this.renderTargetsVertical[3].texture;
-    this.compositeMaterial.uniforms["blurTexture5"].value = this.renderTargetsVertical[4].texture;
-    this.compositeMaterial.uniforms["bloomStrength"].value = strength;
-    this.compositeMaterial.uniforms["bloomRadius"].value = 0.1;
-    const bloomFactors = [1, 0.8, 0.6, 0.4, 0.2];
-    this.compositeMaterial.uniforms["bloomFactors"].value = bloomFactors;
-    this.bloomTintColors = [new Vector3(1, 1, 1), new Vector3(1, 1, 1), new Vector3(1, 1, 1), new Vector3(1, 1, 1), new Vector3(1, 1, 1)];
-    this.compositeMaterial.uniforms["bloomTintColors"].value = this.bloomTintColors;
-    const copyShader = CopyShader;
-    this.copyUniforms = UniformsUtils.clone(copyShader.uniforms);
-    this.blendMaterial = new ShaderMaterial({
-      uniforms: this.copyUniforms,
-      vertexShader: copyShader.vertexShader,
-      fragmentShader: copyShader.fragmentShader,
-      blending: AdditiveBlending,
-      depthTest: false,
-      depthWrite: false,
-      transparent: true
-    });
-    this.enabled = true;
-    this.needsSwap = false;
-    this._oldClearColor = new Color();
-    this.oldClearAlpha = 1;
-    this.basic = new MeshBasicMaterial();
-    this.fsQuad = new FullScreenQuad(null);
-  }
-  dispose() {
-    for (let i = 0; i < this.renderTargetsHorizontal.length; i++) {
-      this.renderTargetsHorizontal[i].dispose();
-    }
-    for (let i = 0; i < this.renderTargetsVertical.length; i++) {
-      this.renderTargetsVertical[i].dispose();
-    }
-    this.renderTargetBright.dispose();
-    for (let i = 0; i < this.separableBlurMaterials.length; i++) {
-      this.separableBlurMaterials[i].dispose();
-    }
-    this.compositeMaterial.dispose();
-    this.blendMaterial.dispose();
-    this.basic.dispose();
-    this.fsQuad.dispose();
-  }
-  setSize(width, height) {
-    let resx = Math.round(width / 2);
-    let resy = Math.round(height / 2);
-    this.renderTargetBright.setSize(resx, resy);
-    for (let i = 0; i < this.nMips; i++) {
-      this.renderTargetsHorizontal[i].setSize(resx, resy);
-      this.renderTargetsVertical[i].setSize(resx, resy);
-      this.separableBlurMaterials[i].uniforms["invSize"].value = new Vector2(1 / resx, 1 / resy);
-      resx = Math.round(resx / 2);
-      resy = Math.round(resy / 2);
-    }
-  }
-  render(renderer, writeBuffer, readBuffer, deltaTime, maskActive) {
-    renderer.getClearColor(this._oldClearColor);
-    this.oldClearAlpha = renderer.getClearAlpha();
-    const oldAutoClear = renderer.autoClear;
-    renderer.autoClear = false;
-    renderer.setClearColor(this.clearColor, 0);
-    if (maskActive) renderer.state.buffers.stencil.setTest(false);
-    if (this.renderToScreen) {
-      this.fsQuad.material = this.basic;
-      this.basic.map = readBuffer.texture;
-      renderer.setRenderTarget(null);
-      renderer.clear();
-      this.fsQuad.render(renderer);
-    }
-    this.highPassUniforms["tDiffuse"].value = readBuffer.texture;
-    this.highPassUniforms["luminosityThreshold"].value = this.threshold;
-    this.fsQuad.material = this.materialHighPassFilter;
-    renderer.setRenderTarget(this.renderTargetBright);
-    renderer.clear();
-    this.fsQuad.render(renderer);
-    let inputRenderTarget = this.renderTargetBright;
-    for (let i = 0; i < this.nMips; i++) {
-      this.fsQuad.material = this.separableBlurMaterials[i];
-      this.separableBlurMaterials[i].uniforms["colorTexture"].value = inputRenderTarget.texture;
-      this.separableBlurMaterials[i].uniforms["direction"].value = _UnrealBloomPass.BlurDirectionX;
-      renderer.setRenderTarget(this.renderTargetsHorizontal[i]);
-      renderer.clear();
-      this.fsQuad.render(renderer);
-      this.separableBlurMaterials[i].uniforms["colorTexture"].value = this.renderTargetsHorizontal[i].texture;
-      this.separableBlurMaterials[i].uniforms["direction"].value = _UnrealBloomPass.BlurDirectionY;
-      renderer.setRenderTarget(this.renderTargetsVertical[i]);
-      renderer.clear();
-      this.fsQuad.render(renderer);
-      inputRenderTarget = this.renderTargetsVertical[i];
-    }
-    this.fsQuad.material = this.compositeMaterial;
-    this.compositeMaterial.uniforms["bloomStrength"].value = this.strength;
-    this.compositeMaterial.uniforms["bloomRadius"].value = this.radius;
-    this.compositeMaterial.uniforms["bloomTintColors"].value = this.bloomTintColors;
-    renderer.setRenderTarget(this.renderTargetsHorizontal[0]);
-    renderer.clear();
-    this.fsQuad.render(renderer);
-    this.fsQuad.material = this.blendMaterial;
-    this.copyUniforms["tDiffuse"].value = this.renderTargetsHorizontal[0].texture;
-    if (maskActive) renderer.state.buffers.stencil.setTest(true);
-    if (this.renderToScreen) {
-      renderer.setRenderTarget(null);
-      this.fsQuad.render(renderer);
-    } else {
-      renderer.setRenderTarget(readBuffer);
-      this.fsQuad.render(renderer);
-    }
-    renderer.setClearColor(this._oldClearColor, this.oldClearAlpha);
-    renderer.autoClear = oldAutoClear;
-  }
-  getSeperableBlurMaterial(kernelRadius) {
-    const coefficients = [];
-    for (let i = 0; i < kernelRadius; i++) {
-      coefficients.push(0.39894 * Math.exp(-0.5 * i * i / (kernelRadius * kernelRadius)) / kernelRadius);
-    }
-    return new ShaderMaterial({
-      defines: {
-        "KERNEL_RADIUS": kernelRadius
-      },
-      uniforms: {
-        "colorTexture": { value: null },
-        "invSize": { value: new Vector2(0.5, 0.5) },
-        // inverse texture size
-        "direction": { value: new Vector2(0.5, 0.5) },
-        "gaussianCoefficients": { value: coefficients }
-        // precomputed Gaussian coefficients
-      },
-      vertexShader: `varying vec2 vUv;
-				void main() {
-					vUv = uv;
-					gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-				}`,
-      fragmentShader: `#include <common>
-				varying vec2 vUv;
-				uniform sampler2D colorTexture;
-				uniform vec2 invSize;
-				uniform vec2 direction;
-				uniform float gaussianCoefficients[KERNEL_RADIUS];
-
-				void main() {
-					float weightSum = gaussianCoefficients[0];
-					vec3 diffuseSum = texture2D( colorTexture, vUv ).rgb * weightSum;
-					for( int i = 1; i < KERNEL_RADIUS; i ++ ) {
-						float x = float(i);
-						float w = gaussianCoefficients[i];
-						vec2 uvOffset = direction * invSize * x;
-						vec3 sample1 = texture2D( colorTexture, vUv + uvOffset ).rgb;
-						vec3 sample2 = texture2D( colorTexture, vUv - uvOffset ).rgb;
-						diffuseSum += (sample1 + sample2) * w;
-						weightSum += 2.0 * w;
-					}
-					gl_FragColor = vec4(diffuseSum/weightSum, 1.0);
-				}`
-    });
-  }
-  getCompositeMaterial(nMips) {
-    return new ShaderMaterial({
-      defines: {
-        "NUM_MIPS": nMips
-      },
-      uniforms: {
-        "blurTexture1": { value: null },
-        "blurTexture2": { value: null },
-        "blurTexture3": { value: null },
-        "blurTexture4": { value: null },
-        "blurTexture5": { value: null },
-        "bloomStrength": { value: 1 },
-        "bloomFactors": { value: null },
-        "bloomTintColors": { value: null },
-        "bloomRadius": { value: 0 }
-      },
-      vertexShader: `varying vec2 vUv;
-				void main() {
-					vUv = uv;
-					gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-				}`,
-      fragmentShader: `varying vec2 vUv;
-				uniform sampler2D blurTexture1;
-				uniform sampler2D blurTexture2;
-				uniform sampler2D blurTexture3;
-				uniform sampler2D blurTexture4;
-				uniform sampler2D blurTexture5;
-				uniform float bloomStrength;
-				uniform float bloomRadius;
-				uniform float bloomFactors[NUM_MIPS];
-				uniform vec3 bloomTintColors[NUM_MIPS];
-
-				float lerpBloomFactor(const in float factor) {
-					float mirrorFactor = 1.2 - factor;
-					return mix(factor, mirrorFactor, bloomRadius);
-				}
-
-				void main() {
-					gl_FragColor = bloomStrength * ( lerpBloomFactor(bloomFactors[0]) * vec4(bloomTintColors[0], 1.0) * texture2D(blurTexture1, vUv) +
-						lerpBloomFactor(bloomFactors[1]) * vec4(bloomTintColors[1], 1.0) * texture2D(blurTexture2, vUv) +
-						lerpBloomFactor(bloomFactors[2]) * vec4(bloomTintColors[2], 1.0) * texture2D(blurTexture3, vUv) +
-						lerpBloomFactor(bloomFactors[3]) * vec4(bloomTintColors[3], 1.0) * texture2D(blurTexture4, vUv) +
-						lerpBloomFactor(bloomFactors[4]) * vec4(bloomTintColors[4], 1.0) * texture2D(blurTexture5, vUv) );
-				}`
-    });
-  }
-};
-UnrealBloomPass.BlurDirectionX = new Vector2(1, 0);
-UnrealBloomPass.BlurDirectionY = new Vector2(0, 1);
-
 // orb.ts
-var HOME_POSITION = new Vector3(0, 0, 4.2);
-var MIN_DISTANCE = 0.5;
-var MAX_DISTANCE = 35;
-var FresnelBubbleShader = {
-  vertexShader: `
-    varying vec3 vNormal;
-    varying vec3 vViewPosition;
-    void main() {
-      vNormal = normalize(normalMatrix * normal);
-      vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-      vViewPosition = -mvPosition.xyz;
-      gl_Position = projectionMatrix * mvPosition;
-    }
-  `,
-  fragmentShader: `
-    uniform vec3 uColor;
-    uniform vec3 uRimColor;
-    uniform float uTime;
-    varying vec3 vNormal;
-    varying vec3 vViewPosition;
-    void main() {
-      vec3 normal = normalize(vNormal);
-      vec3 viewDir = normalize(vViewPosition);
-      float fresnel = pow(1.0 - clamp(abs(dot(viewDir, normal)), 0.0, 1.0), 3.0);
-      float shimmer = sin(uTime * 2.8 + normal.y * 6.0 + normal.x * 4.0) * 0.15 + 0.85;
-      vec3 rimCol = mix(uRimColor, uColor, 0.35) * shimmer;
-      vec3 lightDir = normalize(vec3(0.6, 0.8, 1.0));
-      vec3 halfDir = normalize(lightDir + viewDir);
-      float spec = pow(max(dot(normal, halfDir), 0.0), 48.0) * 0.6;
-      float alpha = clamp(fresnel * 0.85 + spec * 0.7, 0.0, 0.95);
-      vec3 finalCol = (rimCol * fresnel) + vec3(spec * 0.9);
-      gl_FragColor = vec4(finalCol, alpha);
-    }
-  `
-};
-var ProceduralMultiverseDotShader = {
-  vertexShader: `
-    varying vec2 vUv;
-    varying vec3 vWorldPosition;
-    varying vec3 vNormal;
-    void main() {
-      vUv = uv;
-      vNormal = normalize(normalMatrix * normal);
-      vec4 worldPosition = modelMatrix * vec4(position, 1.0);
-      vWorldPosition = worldPosition.xyz;
-      gl_Position = projectionMatrix * viewMatrix * worldPosition;
-    }
-  `,
-  fragmentShader: `
-    uniform float uTime;
-    uniform vec3 uPrimaryColor;
-    uniform vec3 uSecondaryColor;
-    uniform float uAudio;
-    varying vec2 vUv;
-    varying vec3 vWorldPosition;
-    varying vec3 vNormal;
-    float hash3D(vec3 p) {
-      p = fract(p * vec3(443.897, 441.423, 437.195));
-      p += dot(p, p.yzx + 19.19);
-      return fract((p.x + p.y) * p.z);
-    }
-    vec2 voronoi3D(vec3 x) {
-      vec3 n = floor(x);
-      vec3 f = fract(x);
-      float md = 8.0;
-      float id = 0.0;
-      for (int k = -1; k <= 1; k++) {
-        for (int j = -1; j <= 1; j++) {
-          for (int i = -1; i <= 1; i++) {
-            vec3 g = vec3(float(i), float(j), float(k));
-            vec3 o = vec3(
-              hash3D(n + g),
-              hash3D(n + g + vec3(11.0, 37.0, 71.0)),
-              hash3D(n + g + vec3(53.0, 97.0, 13.0))
-            );
-            o = 0.5 + 0.45 * sin(uTime * 1.2 + 6.2831 * o);
-            vec3 r = g + o - f;
-            float d = dot(r, r);
-            if (d < md) {
-              md = d;
-              id = hash3D(n + g + vec3(101.0, 103.0, 107.0));
-            }
-          }
-        }
-      }
-      return vec2(sqrt(md), id);
-    }
-    void main() {
-      vec3 pos = vWorldPosition * 3.5;
-      float angle = uTime * 0.12;
-      mat2 rot = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
-      pos.xz = rot * pos.xz;
-      vec2 voro1 = voronoi3D(pos * 3.2 + vec3(0.0, uTime * 0.1, 0.0));
-      float dotMask1 = smoothstep(0.16, 0.02, voro1.x);
-      vec2 voro2 = voronoi3D(pos * 1.6 - vec3(uTime * 0.08, 0.0, uTime * 0.05));
-      float dotMask2 = smoothstep(0.20, 0.03, voro2.x);
-      float spark = pow(sin(uTime * 3.5 + voro1.y * 30.0) * 0.5 + 0.5, 5.0) * (1.0 + uAudio * 1.5);
-      vec3 color1 = mix(uPrimaryColor, vec3(0.0, 0.95, 1.0), voro1.y);
-      vec3 color2 = mix(uSecondaryColor, vec3(1.0, 1.0, 1.0), voro2.y);
-      vec3 finalColor = (color1 * dotMask1 * 1.5) + (color2 * dotMask2 * 1.0) + (vec3(1.0) * spark * dotMask1);
-      float fresnel = pow(1.0 - clamp(abs(dot(vNormal, vec3(0.0, 0.0, 1.0))), 0.0, 1.0), 2.0);
-      float alpha = clamp((dotMask1 * 0.85 + dotMask2 * 0.5 + spark * 0.6) * (0.65 + 0.35 * fresnel), 0.0, 0.95);
-      gl_FragColor = vec4(finalColor, alpha);
-    }
-  `
-};
-var MultiverseStarShader = {
-  vertexShader: `
-    attribute float aSize;
-    attribute float aPhase;
-    attribute float aSpeed;
-    attribute vec3 aColor;
-    attribute float aIsFlare;
-    varying float vPhase;
-    varying float vSpeed;
-    varying vec3 vColor;
-    varying float vIsFlare;
-    uniform float uTime;
-    uniform float uAudio;
-    void main() {
-      vPhase = aPhase;
-      vSpeed = aSpeed;
-      vColor = aColor;
-      vIsFlare = aIsFlare;
-      vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-      float pulse = sin(uTime * aSpeed * 4.0 + aPhase * 17.3) * 0.5 + 0.5;
-      float dynamicSize = aSize * (0.65 + 0.7 * pulse) * (1.0 + uAudio * 0.45);
-      gl_PointSize = dynamicSize * (180.0 / -mvPosition.z);
-      gl_Position = projectionMatrix * mvPosition;
-    }
-  `,
-  fragmentShader: `
-    uniform float uTime;
-    varying float vPhase;
-    varying float vSpeed;
-    varying vec3 vColor;
-    varying float vIsFlare;
-    void main() {
-      vec2 coord = gl_PointCoord - vec2(0.5);
-      float dist = length(coord);
-      if (dist > 0.5) discard;
-      float alphaMask = smoothstep(0.5, 0.02, dist);
-      float blinkRaw = sin(uTime * vSpeed * 14.0 + vPhase * 31.7) * 0.5 + 0.5;
-      float blink = pow(blinkRaw, 3.5);
-      float spark = step(0.72, blinkRaw) * 0.7;
-      vec3 finalColor = mix(vColor, vec3(1.0, 1.0, 1.0), spark * 0.8);
-      if (vIsFlare > 0.5) {
-        float absX = abs(coord.x);
-        float absY = abs(coord.y);
-        float crossRay = max(
-          smoothstep(0.22, 0.0, absX) * smoothstep(0.5, 0.0, absY),
-          smoothstep(0.22, 0.0, absY) * smoothstep(0.5, 0.0, absX)
-        );
-        float coreGlow = smoothstep(0.3, 0.0, dist);
-        alphaMask = max(coreGlow, crossRay * 0.9);
-      }
-      float finalAlpha = alphaMask * (0.2 + 0.8 * (blink + spark));
-      gl_FragColor = vec4(finalColor, finalAlpha);
-    }
-  `
-};
-function createOrbScene(container, initialColorHex = 61695) {
-  const width = container.clientWidth || window.innerWidth;
-  const height = container.clientHeight || window.innerHeight;
-  const isMini = width <= 120 || height <= 120;
+var CYAN_HOT = 50388;
+var CYAN_ICE = 11725810;
+var CYAN_GLOW = 58879;
+var CYAN_MID = 35723;
+var CYAN_DARK = 13882;
+var EMERALD_CYAN = 51623;
+var VIOLET_CYAN = 2263193;
+function createOrbScene(container) {
   const scene = new Scene();
-  const camera = new PerspectiveCamera(45, width / height, 0.1, 1e3);
-  camera.position.copy(isMini ? new Vector3(0, 0, 4.8) : HOME_POSITION);
-  const renderer = new WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-  renderer.setClearColor(0, 0);
-  renderer.setSize(width, height);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  container.appendChild(renderer.domElement);
-  const renderTarget = new WebGLRenderTarget(width, height, {
-    type: HalfFloatType,
-    format: RGBAFormat,
-    colorSpace: SRGBColorSpace
+  const camera = new PerspectiveCamera(50, 1, 0.1, 800);
+  camera.position.set(0, 2, 5.2);
+  const renderer = new WebGLRenderer({
+    alpha: true,
+    antialias: true,
+    powerPreference: "high-performance",
+    premultipliedAlpha: false
   });
-  const composer = new EffectComposer(renderer, renderTarget);
-  composer.addPass(new RenderPass(scene, camera));
-  const bloomStrengthVal = isMini ? 0.35 : 0.65;
-  const bloom = new UnrealBloomPass(new Vector2(width, height), bloomStrengthVal, 0.4, 0.2);
-  composer.addPass(bloom);
-  const chromaticShader = {
-    uniforms: {
-      tDiffuse: { value: null },
-      uTime: { value: 0 },
-      uIntensity: { value: isMini ? 6e-4 : 2e-3 }
-    },
-    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `
-      uniform sampler2D tDiffuse; uniform float uIntensity; varying vec2 vUv;
-      void main() {
-        vec2 dir = vUv - vec2(0.5); float d = length(dir); float offset = uIntensity * d;
-        vec4 cr = texture2D(tDiffuse, vUv + dir * offset);
-        vec4 cg = texture2D(tDiffuse, vUv);
-        vec4 cb = texture2D(tDiffuse, vUv - dir * offset * 0.5);
-        gl_FragColor = vec4(cr.r * 0.92, cg.g * 1.08, cb.b * 1.12, 1.0);
-      }
-    `
-  };
-  const chromaticPass = new ShaderPass(chromaticShader);
-  composer.addPass(chromaticPass);
+  renderer.setClearColor(0, 0);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.toneMapping = ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  container.appendChild(renderer.domElement);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
-  controls.dampingFactor = 0.04;
-  controls.minDistance = MIN_DISTANCE;
-  controls.maxDistance = MAX_DISTANCE;
-  controls.zoomSpeed = 1.4;
+  controls.dampingFactor = 0.08;
   controls.enablePan = false;
-  const ambientLight = new AmbientLight(16777215, 0.9);
-  scene.add(ambientLight);
-  const pointLight = new PointLight(initialColorHex, 2.5, 50);
-  pointLight.position.set(0, 0, 0);
-  scene.add(pointLight);
-  const skyBlue = new Color(3718648);
-  const electricCyan = new Color(61695);
-  const iceBlue = new Color(8246268);
-  const pureWhite = new Color(16777215);
-  const cosmicPurple = new Color(12616956);
-  const starGold = new Color(16638023);
-  const deepBlue = new Color(165063);
-  const colorPalette = [skyBlue, electricCyan, iceBlue, pureWhite, cosmicPurple, starGold, deepBlue];
-  let currentStatus = "idle";
-  let primaryColorHex = initialColorHex;
-  let secondaryColorHex = 9133302;
-  let rotationSpeed = 6e-3;
-  let pulseHz = 2;
-  let isAudioActive = false;
-  const sphereGeo = new SphereGeometry(0.92, 64, 64);
-  const coreMaterial = new MeshBasicMaterial({ color: 132631, transparent: true, opacity: 0.65 });
-  const coreMesh = new Mesh(sphereGeo, coreMaterial);
-  scene.add(coreMesh);
-  const fresnelShaderMaterial = new ShaderMaterial({
-    vertexShader: FresnelBubbleShader.vertexShader,
-    fragmentShader: FresnelBubbleShader.fragmentShader,
-    uniforms: {
-      uColor: { value: new Color(primaryColorHex) },
-      uRimColor: { value: new Color(61695) },
-      uTime: { value: 0 }
-    },
-    transparent: true,
-    depthWrite: false,
-    blending: AdditiveBlending,
-    side: FrontSide
-  });
-  const haloGeo = new SphereGeometry(0.96, 64, 64);
-  const multiverseRimHalo = new Mesh(haloGeo, fresnelShaderMaterial);
-  coreMesh.add(multiverseRimHalo);
-  const proceduralDotShaderMaterial = new ShaderMaterial({
-    vertexShader: ProceduralMultiverseDotShader.vertexShader,
-    fragmentShader: ProceduralMultiverseDotShader.fragmentShader,
-    uniforms: {
-      uTime: { value: 0 },
-      uPrimaryColor: { value: new Color(primaryColorHex) },
-      uSecondaryColor: { value: new Color(secondaryColorHex) },
-      uAudio: { value: 0 }
-    },
-    transparent: true,
-    depthWrite: false,
-    blending: AdditiveBlending,
-    side: FrontSide
-  });
-  const proceduralDotGeo = new SphereGeometry(0.94, 64, 64);
-  const proceduralDotMesh = new Mesh(proceduralDotGeo, proceduralDotShaderMaterial);
-  coreMesh.add(proceduralDotMesh);
-  const multiverseShaderMaterial = new ShaderMaterial({
-    vertexShader: MultiverseStarShader.vertexShader,
-    fragmentShader: MultiverseStarShader.fragmentShader,
-    uniforms: { uTime: { value: 0 }, uAudio: { value: 0 } },
-    transparent: true,
-    depthWrite: false,
-    blending: AdditiveBlending
-  });
-  function createMultiverseStarField(count, radiusMax, colors) {
-    const positions = new Float32Array(count * 3);
-    const sizes = new Float32Array(count);
-    const phases = new Float32Array(count);
-    const speeds = new Float32Array(count);
-    const pointColors = new Float32Array(count * 3);
-    const isFlares = new Float32Array(count);
-    const clusters = [
-      new Vector3(0.25, 0.15, 0.2),
-      new Vector3(-0.3, -0.2, 0.1),
-      new Vector3(0.05, -0.35, -0.25),
-      new Vector3(-0.2, 0.3, -0.15)
-    ];
-    for (let i = 0; i < count; i++) {
-      const idx3 = i * 3;
-      let pos = new Vector3();
-      const randType = Math.random();
-      if (randType < 0.55) {
-        const u = Math.random();
-        const v = Math.random();
-        const theta = u * 2 * Math.PI;
-        const phi = Math.acos(2 * v - 1);
-        const r = radiusMax * (0.94 + Math.random() * 0.06);
-        pos.set(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi));
-      } else if (randType < 0.85) {
-        const cluster = clusters[Math.floor(Math.random() * clusters.length)];
-        const spread = 0.25;
-        pos.set(cluster.x + (Math.random() - 0.5) * spread, cluster.y + (Math.random() - 0.5) * spread, cluster.z + (Math.random() - 0.5) * spread);
-        if (pos.length() > radiusMax * 0.9) pos.normalize().multiplyScalar(radiusMax * (0.4 + Math.random() * 0.5));
-      } else {
-        const r = Math.pow(Math.random(), 0.6) * radiusMax * 0.88;
-        const u = Math.random();
-        const v = Math.random();
-        const theta = u * 2 * Math.PI;
-        const phi = Math.acos(2 * v - 1);
-        pos.set(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi));
-      }
-      positions[idx3] = pos.x;
-      positions[idx3 + 1] = pos.y;
-      positions[idx3 + 2] = pos.z;
-      const isFlare = Math.random() < 0.015;
-      isFlares[i] = isFlare ? 1 : 0;
-      sizes[i] = isFlare ? 0.05 + Math.random() * 0.06 : 0.012 + Math.random() * 0.028;
-      phases[i] = Math.random() * 100;
-      speeds[i] = 1.5 + Math.random() * 18;
-      const col = colors[Math.floor(Math.random() * colors.length)];
-      pointColors[idx3] = col.r;
-      pointColors[idx3 + 1] = col.g;
-      pointColors[idx3 + 2] = col.b;
+  controls.rotateSpeed = 0.85;
+  controls.zoomSpeed = 1.25;
+  controls.minDistance = 2.4;
+  controls.maxDistance = 22;
+  const root = new Group();
+  scene.add(root);
+  const createCoronaGlowTexture = () => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 512;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      const g = ctx.createRadialGradient(256, 256, 0, 256, 256, 256);
+      g.addColorStop(0, "rgba(225, 252, 255, 1.0)");
+      g.addColorStop(0.15, "rgba(0, 229, 255, 0.85)");
+      g.addColorStop(0.35, "rgba(0, 196, 212, 0.45)");
+      g.addColorStop(0.6, "rgba(0, 139, 139, 0.15)");
+      g.addColorStop(0.85, "rgba(0, 54, 58, 0.03)");
+      g.addColorStop(1, "rgba(0, 0, 0, 0.0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 512, 512);
     }
-    const geo = new BufferGeometry();
-    geo.setAttribute("position", new BufferAttribute(positions, 3));
-    geo.setAttribute("aSize", new BufferAttribute(sizes, 1));
-    geo.setAttribute("aPhase", new BufferAttribute(phases, 1));
-    geo.setAttribute("aSpeed", new BufferAttribute(speeds, 1));
-    geo.setAttribute("aColor", new BufferAttribute(pointColors, 3));
-    geo.setAttribute("aIsFlare", new BufferAttribute(isFlares, 1));
-    return new Points(geo, multiverseShaderMaterial);
+    const tex = new CanvasTexture(c);
+    tex.minFilter = LinearFilter;
+    return tex;
+  };
+  const createEnergyParticleTexture = () => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+      g.addColorStop(0, "rgba(255, 255, 255, 1.0)");
+      g.addColorStop(0.2, "rgba(0, 229, 255, 0.95)");
+      g.addColorStop(0.5, "rgba(0, 196, 212, 0.35)");
+      g.addColorStop(1, "rgba(0, 0, 0, 0.0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 64, 64);
+    }
+    const tex = new CanvasTexture(c);
+    tex.minFilter = LinearFilter;
+    return tex;
+  };
+  const bgCount = 1200;
+  const bgPos = new Float32Array(bgCount * 3);
+  for (let i = 0; i < bgCount; i++) {
+    const r = 25 + Math.pow(Math.random(), 0.5) * 55;
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    bgPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    bgPos[i * 3 + 1] = r * Math.cos(phi);
+    bgPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
   }
-  const multiverseStarCloud = createMultiverseStarField(isMini ? 6e3 : 22e3, 0.93, colorPalette);
-  coreMesh.add(multiverseStarCloud);
-  const satelliteUniversesGroup = new Group();
-  scene.add(satelliteUniversesGroup);
-  const satelliteStarClouds = [];
-  const satelliteConfigs = [
-    { pos: new Vector3(-1.45, 1.15, -0.6), scale: 0.38 },
-    { pos: new Vector3(1.5, 0.95, -0.7), scale: 0.42 },
-    { pos: new Vector3(-1.35, -0.95, -0.5), scale: 0.32 },
-    { pos: new Vector3(1.4, -1.05, -0.6), scale: 0.36 },
-    { pos: new Vector3(0.1, 1.55, -0.9), scale: 0.28 },
-    { pos: new Vector3(-0.65, -1.5, -0.8), scale: 0.3 }
-  ];
-  satelliteConfigs.forEach((sat) => {
-    const satGroup = new Group();
-    satGroup.position.copy(sat.pos);
-    satGroup.scale.set(sat.scale, sat.scale, sat.scale);
-    const satSphereGeo = new SphereGeometry(0.92, 32, 32);
-    const satBgMat = new MeshBasicMaterial({ color: 198418, transparent: true, opacity: 0.85 });
-    satGroup.add(new Mesh(satSphereGeo, satBgMat));
-    satGroup.add(new Mesh(new SphereGeometry(0.96, 32, 32), fresnelShaderMaterial));
-    const satStarCloud = createMultiverseStarField(isMini ? 1200 : 4500, 0.92, colorPalette);
-    satGroup.add(satStarCloud);
-    satelliteStarClouds.push(satStarCloud);
-    satelliteUniversesGroup.add(satGroup);
+  const bgGeo = new BufferGeometry();
+  bgGeo.setAttribute("position", new Float32BufferAttribute(bgPos, 3));
+  const bgMat = new PointsMaterial({
+    color: CYAN_MID,
+    size: 0.05,
+    transparent: true,
+    opacity: 0.45,
+    blending: AdditiveBlending,
+    depthWrite: false
   });
-  const innerGeo = new DodecahedronGeometry(1.15, 1);
-  const innerLineMaterial = new LineBasicMaterial({ color: primaryColorHex, transparent: true, opacity: 0.22 });
-  const innerWireframe = new LineSegments(new WireframeGeometry(innerGeo), innerLineMaterial);
-  scene.add(innerWireframe);
-  const outerGeo = new IcosahedronGeometry(1.45, 1);
-  const outerLineMaterial = new LineBasicMaterial({ color: secondaryColorHex, transparent: true, opacity: 0.15 });
-  const outerWireframe = new LineSegments(new WireframeGeometry(outerGeo), outerLineMaterial);
-  scene.add(outerWireframe);
-  const ringsGroup = new Group();
-  [1.35, 1.65, 1.95].forEach((r, idx) => {
-    const ringGeo = new RingGeometry(r, r + 0.015, 64);
-    const ringMat = new MeshBasicMaterial({ color: idx % 2 === 0 ? primaryColorHex : secondaryColorHex, side: DoubleSide, transparent: true, opacity: 0.28 });
-    const ringMesh = new Mesh(ringGeo, ringMat);
-    ringMesh.rotation.x = Math.PI / 2 + idx * 0.3;
-    ringMesh.rotation.y = idx * 0.4;
-    ringsGroup.add(ringMesh);
+  const bgField = new Points(bgGeo, bgMat);
+  bgField.visible = false;
+  root.add(bgField);
+  const coreGroup = new Group();
+  root.add(coreGroup);
+  const coreRadius = 0.62;
+  const nucleusGeo = new SphereGeometry(coreRadius * 0.72, 48, 48);
+  const nucleusMat = new MeshBasicMaterial({
+    color: CYAN_ICE,
+    transparent: true,
+    opacity: 0.96,
+    blending: AdditiveBlending,
+    depthWrite: false
   });
-  scene.add(ringsGroup);
-  const particleCount = isMini ? 150 : 450;
-  const particleGeo = new BufferGeometry();
+  const nucleusMesh = new Mesh(nucleusGeo, nucleusMat);
+  coreGroup.add(nucleusMesh);
+  const plasmaGeo = new SphereGeometry(coreRadius, 96, 96);
+  const plasmaUniforms = {
+    uTime: { value: 0 },
+    uEnergy: { value: 0 },
+    uColorCore: { value: new Color(CYAN_ICE) },
+    uColorHot: { value: new Color(CYAN_GLOW) },
+    uColorDark: { value: new Color(CYAN_DARK) }
+  };
+  const plasmaMat = new ShaderMaterial({
+    uniforms: plasmaUniforms,
+    transparent: true,
+    blending: AdditiveBlending,
+    depthWrite: false,
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vPosition;
+      varying vec3 vViewPosition;
+      uniform float uTime;
+      uniform float uEnergy;
+
+      // 3D Simplex noise approximation
+      vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec4 permute(vec4 x) { return mod289(((x*34.0)+1.0)*x); }
+      vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+
+      float snoise(vec3 v) {
+        const vec2 C = vec2(1.0/6.0, 1.0/3.0);
+        const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+        vec3 i  = floor(v + dot(v, C.yyy));
+        vec3 x0 = v - i + dot(i, C.xxx);
+        vec3 g = step(x0.yzx, x0.xyz);
+        vec3 l = 1.0 - g;
+        vec3 i1 = min(g.xyz, l.zxy);
+        vec3 i2 = max(g.xyz, l.zxy);
+        vec3 x1 = x0 - i1 + C.xxx;
+        vec3 x2 = x0 - i2 + C.yyy;
+        vec3 x3 = x0 - D.yyy;
+        i = mod289(i);
+        vec4 p = permute(permute(permute(
+                  i.z + vec4(0.0, i1.z, i2.z, 1.0))
+                + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+                + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+        float n_ = 0.142857142857;
+        vec3 ns = n_ * D.wyz - D.xzx;
+        vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+        vec4 x_ = floor(j * ns.z);
+        vec4 y_ = floor(j - 7.0 * x_);
+        vec4 x = x_ *ns.x + ns.yyyy;
+        vec4 y = y_ *ns.x + ns.yyyy;
+        vec4 h = 1.0 - abs(x) - abs(y);
+        vec4 b0 = vec4(x.xy, y.xy);
+        vec4 b1 = vec4(x.zw, y.zw);
+        vec4 s0 = floor(b0)*2.0 + 1.0;
+        vec4 s1 = floor(b1)*2.0 + 1.0;
+        vec4 sh = -step(h, vec4(0.0));
+        vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy;
+        vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww;
+        vec3 p0 = vec3(a0.xy, h.x);
+        vec3 p1 = vec3(a0.zw, h.y);
+        vec3 p2 = vec3(a1.xy, h.z);
+        vec3 p3 = vec3(a1.zw, h.w);
+        vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2, p2), dot(p3,p3)));
+        p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+        vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
+        m = m * m;
+        return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));
+      }
+
+      void main() {
+        vNormal = normalize(normalMatrix * normal);
+        vPosition = position;
+        float noise1 = snoise(position * 2.4 + vec3(0.0, uTime * 0.9, 0.0));
+        float noise2 = snoise(position * 4.6 - vec3(uTime * 1.3, 0.0, uTime * 0.8));
+        float displacement = (noise1 * 0.65 + noise2 * 0.35) * (0.04 + uEnergy * 0.18);
+        vec3 displaced = position + normal * displacement;
+        vec4 mvPosition = modelViewMatrix * vec4(displaced, 1.0);
+        vViewPosition = -mvPosition.xyz;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormal;
+      varying vec3 vPosition;
+      varying vec3 vViewPosition;
+      uniform float uTime;
+      uniform float uEnergy;
+      uniform vec3 uColorCore;
+      uniform vec3 uColorHot;
+      uniform vec3 uColorDark;
+
+      void main() {
+        vec3 normal = normalize(vNormal);
+        vec3 viewDir = normalize(vViewPosition);
+
+        float NdotV = dot(normal, viewDir);
+        float fresnel = pow(1.0 - max(0.0, NdotV), 2.2);
+        float centerHot = pow(max(0.0, NdotV), 1.6);
+
+        float band = sin(vPosition.y * 7.0 + uTime * 2.2 + sin(vPosition.x * 6.0 + uTime)) * 0.5 + 0.5;
+
+        vec3 col = mix(uColorDark, uColorHot, band * 0.65 + fresnel * 0.75);
+        col = mix(col, uColorCore, centerHot * 0.70 + uEnergy * 0.45);
+        col += uColorHot * (fresnel * 1.5);
+
+        float alpha = smoothstep(0.0, 0.3, NdotV) * 0.92 + fresnel * 0.88;
+        gl_FragColor = vec4(col, min(1.0, alpha));
+      }
+    `
+  });
+  const plasmaMesh = new Mesh(plasmaGeo, plasmaMat);
+  coreGroup.add(plasmaMesh);
+  const auraGeo = new SphereGeometry(coreRadius * 1.14, 64, 64);
+  const auraUniforms = {
+    uColorHot: { value: new Color(CYAN_GLOW) }
+  };
+  const auraMat = new ShaderMaterial({
+    uniforms: auraUniforms,
+    transparent: true,
+    blending: AdditiveBlending,
+    depthWrite: false,
+    side: BackSide,
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewPosition;
+      void main() {
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vViewPosition = -mvPosition.xyz;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewPosition;
+      uniform vec3 uColorHot;
+      void main() {
+        float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 2.6);
+        gl_FragColor = vec4(uColorHot, rim * 0.78);
+      }
+    `
+  });
+  const auraMesh = new Mesh(auraGeo, auraMat);
+  coreGroup.add(auraMesh);
+  const coronaShellGeo = new SphereGeometry(coreRadius * 1.35, 48, 48);
+  const coronaShellMat = new ShaderMaterial({
+    uniforms: auraUniforms,
+    transparent: true,
+    blending: AdditiveBlending,
+    depthWrite: false,
+    side: BackSide,
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewPosition;
+      void main() {
+        vNormal = normalize(normalMatrix * normal);
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vViewPosition = -mvPosition.xyz;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormal;
+      varying vec3 vViewPosition;
+      uniform vec3 uColorHot;
+      void main() {
+        float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 3.8);
+        gl_FragColor = vec4(uColorHot, rim * 0.42);
+      }
+    `
+  });
+  const coronaShellMesh = new Mesh(coronaShellGeo, coronaShellMat);
+  coreGroup.add(coronaShellMesh);
+  const coronaTex = createCoronaGlowTexture();
+  const coronaSpriteMat = new SpriteMaterial({
+    map: coronaTex,
+    color: CYAN_HOT,
+    transparent: true,
+    opacity: 0.88,
+    blending: AdditiveBlending,
+    depthWrite: false
+  });
+  const coronaSprite = new Sprite(coronaSpriteMat);
+  coronaSprite.scale.set(3.8, 3.8, 1);
+  coreGroup.add(coronaSprite);
+  const shockwaves = [];
+  const waveCount = 3;
+  for (let w = 0; w < waveCount; w++) {
+    const swGeo = new SphereGeometry(1, 36, 36);
+    const swMat = new ShaderMaterial({
+      uniforms: {
+        uColor: { value: new Color(CYAN_GLOW) },
+        uAlpha: { value: 0 }
+      },
+      transparent: true,
+      blending: AdditiveBlending,
+      depthWrite: false,
+      side: BackSide,
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vViewPosition;
+        void main() {
+          vNormal = normalize(normalMatrix * normal);
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          vViewPosition = -mvPosition.xyz;
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vNormal;
+        varying vec3 vViewPosition;
+        uniform vec3 uColor;
+        uniform float uAlpha;
+        void main() {
+          float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition))), 2.4);
+          gl_FragColor = vec4(uColor, rim * uAlpha);
+        }
+      `
+    });
+    const sw = new Mesh(swGeo, swMat);
+    coreGroup.add(sw);
+    shockwaves.push(sw);
+  }
+  const particleCount = 2600;
   const particlePos = new Float32Array(particleCount * 3);
-  for (let p = 0; p < particleCount * 3; p += 3) {
-    particlePos[p] = (Math.random() - 0.5) * 6;
-    particlePos[p + 1] = (Math.random() - 0.5) * 6;
-    particlePos[p + 2] = (Math.random() - 0.5) * 6;
+  const particleRadii = new Float32Array(particleCount);
+  const particlePhis = new Float32Array(particleCount);
+  const particleThetas = new Float32Array(particleCount);
+  const particleSpeeds = new Float32Array(particleCount);
+  for (let i = 0; i < particleCount; i++) {
+    const r = coreRadius * 1.15 + Math.pow(Math.random(), 0.6) * 1.65;
+    const phi = Math.acos(2 * Math.random() - 1);
+    const theta = Math.random() * Math.PI * 2;
+    particleRadii[i] = r;
+    particlePhis[i] = phi;
+    particleThetas[i] = theta;
+    particleSpeeds[i] = (0.25 + Math.random() * 0.45) * (Math.random() > 0.5 ? 1 : -1);
+    particlePos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    particlePos[i * 3 + 1] = r * Math.cos(phi);
+    particlePos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
   }
-  particleGeo.setAttribute("position", new BufferAttribute(particlePos, 3));
-  const particleMaterial = new PointsMaterial({ color: primaryColorHex, size: 0.025, transparent: true, opacity: 0.45 });
-  const particles = new Points(particleGeo, particleMaterial);
-  scene.add(particles);
-  const dustCount = isMini ? 250 : 800;
-  const dustGeo = new BufferGeometry();
-  const dustPos = new Float32Array(dustCount * 3);
-  for (let d = 0; d < dustCount * 3; d += 3) {
-    dustPos[d] = (Math.random() - 0.5) * 12;
-    dustPos[d + 1] = (Math.random() - 0.5) * 12;
-    dustPos[d + 2] = (Math.random() - 0.5) * 12;
-  }
-  dustGeo.setAttribute("position", new BufferAttribute(dustPos, 3));
-  const dustMaterial = new PointsMaterial({ color: 3718648, size: 0.018, transparent: true, opacity: 0.25 });
-  const dustPoints = new Points(dustGeo, dustMaterial);
-  scene.add(dustPoints);
-  const clock = new Clock();
-  let rafId = 0;
-  let disposed = false;
-  function animate() {
-    if (disposed) return;
-    rafId = requestAnimationFrame(animate);
-    const time = clock.getElapsedTime();
-    let speed = rotationSpeed;
-    let pulse = pulseHz;
-    let audioActive = isAudioActive;
-    if (currentStatus === "speaking") {
-      speed = Math.max(speed, 0.022);
-      pulse = Math.max(pulse, 7);
-      audioActive = true;
-    } else if (currentStatus === "listening") {
-      speed = Math.max(speed, 0.012);
-      pulse = Math.max(pulse, 3.5);
-      audioActive = true;
-    } else if (currentStatus === "processing") {
-      speed = Math.max(speed, 0.028);
-      pulse = Math.max(pulse, 10);
-      audioActive = true;
-    }
-    const audioMultiplier = audioActive ? 2.2 : 1;
-    multiverseShaderMaterial.uniforms.uTime.value = time;
-    multiverseShaderMaterial.uniforms.uAudio.value = audioActive ? 1 : 0;
-    fresnelShaderMaterial.uniforms.uTime.value = time;
-    proceduralDotShaderMaterial.uniforms.uTime.value = time;
-    proceduralDotShaderMaterial.uniforms.uAudio.value = audioActive ? 1 : 0;
-    coreMesh.rotation.y += speed * 0.4 * audioMultiplier;
-    proceduralDotMesh.rotation.y += speed * 0.6 * audioMultiplier;
-    proceduralDotMesh.rotation.x += speed * 0.2 * audioMultiplier;
-    multiverseStarCloud.rotation.y += speed * 0.8 * audioMultiplier;
-    multiverseStarCloud.rotation.x -= speed * 0.3 * audioMultiplier;
-    satelliteUniversesGroup.rotation.y += speed * 0.25 * audioMultiplier;
-    satelliteUniversesGroup.rotation.z += speed * 0.12 * audioMultiplier;
-    satelliteStarClouds.forEach((cloud, i) => {
-      cloud.rotation.y += speed * (0.5 + i % 3 * 0.2) * audioMultiplier;
-      cloud.rotation.x -= speed * 0.2 * audioMultiplier;
-    });
-    innerWireframe.rotation.y += speed * 1.2 * audioMultiplier;
-    innerWireframe.rotation.x += speed * 0.8 * audioMultiplier;
-    outerWireframe.rotation.y -= speed * 0.9 * audioMultiplier;
-    outerWireframe.rotation.z += speed * 0.5 * audioMultiplier;
-    ringsGroup.rotation.y += speed * 1.5 * audioMultiplier;
-    particles.rotation.y -= speed * 0.4 * audioMultiplier;
-    dustPoints.rotation.y += speed * 0.2;
-    const pulseFactor = Math.sin(time * pulse * 3) * 0.06 + (audioActive ? 0.15 : 0);
-    const coreScale = 1 + pulseFactor;
-    coreMesh.scale.set(coreScale, coreScale, coreScale);
-    const haloPulse = 1 + Math.sin(time * 2.8) * 0.05;
-    multiverseRimHalo.scale.set(haloPulse, haloPulse, haloPulse);
-    controls.update();
-    composer.render();
-  }
-  animate();
-  window.addEventListener("resize", () => {
-    const w = container.clientWidth || window.innerWidth;
-    const h = container.clientHeight || window.innerHeight;
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
-    composer.setSize(w, h);
+  const particleTex = createEnergyParticleTexture();
+  const particleGeo = new BufferGeometry();
+  particleGeo.setAttribute("position", new Float32BufferAttribute(particlePos, 3));
+  const particleMat = new PointsMaterial({
+    map: particleTex,
+    color: CYAN_HOT,
+    size: 0.075,
+    transparent: true,
+    opacity: 0.88,
+    blending: AdditiveBlending,
+    depthWrite: false
   });
+  const quantumHalo = new Points(particleGeo, particleMat);
+  coreGroup.add(quantumHalo);
+  let expanded = false;
+  let presentationInitialized = false;
+  let disposed = false;
+  let contextLost = false;
+  let raf = 0;
+  let frames = 0;
+  let lastRender = 0;
+  let status = "idle";
+  let speed = 1;
+  let pulseHz = 1.5;
+  let audioLevel = 0;
+  let energy = 0;
+  const home = () => new Vector3(0, expanded ? 1.8 : 0, expanded ? 5.8 : 4.4);
+  const spherical = new Spherical();
+  const offset = new Vector3();
+  const rotateBy = (theta, phi) => {
+    offset.copy(camera.position).sub(controls.target);
+    spherical.setFromVector3(offset);
+    spherical.theta -= theta;
+    spherical.phi = MathUtils.clamp(spherical.phi - phi, 0.08, Math.PI - 0.08);
+    spherical.makeSafe();
+    offset.setFromSpherical(spherical);
+    camera.position.copy(controls.target).add(offset);
+    camera.lookAt(controls.target);
+    controls.update();
+  };
+  const zoomBy = (factor) => {
+    if (!Number.isFinite(factor) || factor <= 0) return;
+    offset.copy(camera.position).sub(controls.target);
+    offset.setLength(MathUtils.clamp(offset.length() * factor, controls.minDistance, controls.maxDistance));
+    camera.position.copy(controls.target).add(offset);
+    controls.update();
+  };
+  const resetView = () => {
+    camera.position.copy(home());
+    controls.target.set(0, 0, 0);
+    camera.lookAt(controls.target);
+    controls.update();
+  };
+  const onResize = () => {
+    const width = Math.max(1, container.clientWidth);
+    const height = Math.max(1, container.clientHeight);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(width, height);
+  };
+  const setPresentation = (next) => {
+    const changed = !presentationInitialized || expanded !== next;
+    if (!changed) return;
+    presentationInitialized = true;
+    expanded = next;
+    controls.enabled = expanded;
+    controls.enableRotate = expanded;
+    controls.enableZoom = false;
+    controls.minDistance = expanded ? 2.8 : 2;
+    bgField.visible = expanded;
+    if (changed) resetView();
+    onResize();
+  };
+  const statusColors = {
+    idle: CYAN_HOT,
+    listening: EMERALD_CYAN,
+    processing: VIOLET_CYAN,
+    speaking: CYAN_ICE,
+    offline: 13882
+  };
+  const setStatus = (next) => {
+    if (!(next in statusColors)) next = "idle";
+    status = next;
+    const colorHex = statusColors[next];
+    const threeColor = new Color(colorHex);
+    nucleusMat.color.setHex(next === "offline" ? 13882 : next === "speaking" ? CYAN_ICE : colorHex);
+    plasmaUniforms.uColorHot.value.set(threeColor);
+    plasmaUniforms.uColorCore.value.setHex(next === "speaking" ? 16777215 : CYAN_ICE);
+    auraUniforms.uColorHot.value.set(threeColor);
+    coronaSpriteMat.color.set(threeColor);
+    particleMat.color.set(threeColor);
+    shockwaves.forEach((sw) => {
+      sw.material.uniforms.uColor.value.set(threeColor);
+    });
+  };
+  const setAudioLevel = (level) => {
+    audioLevel = Number.isFinite(level) ? MathUtils.clamp(level, 0, 1) : 0;
+  };
+  const setDynamics = (nextSpeed, pulse, _active = false) => {
+    speed = Number.isFinite(nextSpeed) ? MathUtils.clamp(nextSpeed, 0.2, 2.5) : 1;
+    pulseHz = Number.isFinite(pulse) ? MathUtils.clamp(pulse, 0.5, 3.5) : 1.5;
+  };
+  const getCameraDistance = () => camera.position.distanceTo(controls.target);
+  const getCameraPosition = () => ({
+    x: +camera.position.x.toFixed(4),
+    y: +camera.position.y.toFixed(4),
+    z: +camera.position.z.toFixed(4)
+  });
+  const getDiagnostics = () => ({
+    expanded,
+    satellites: particleCount + (expanded ? bgCount : 0),
+    draws: renderer.info.render.calls,
+    frames,
+    contextLost
+  });
+  const onWheel = (event) => {
+    if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
+    event.preventDefault();
+    zoomBy(Math.exp(MathUtils.clamp(event.deltaY, -240, 240) * 1e-3));
+  };
+  const pointers = /* @__PURE__ */ new Map();
+  let pinchDistance = 0;
+  const onPointerDown = (event) => {
+    pointers.set(event.pointerId, event);
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDistance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    }
+  };
+  const onPointerMove = (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.set(event.pointerId, event);
+    if (pointers.size !== 2) return;
+    const [a, b] = [...pointers.values()];
+    const distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (pinchDistance > 8 && distance > 8) zoomBy(MathUtils.clamp(pinchDistance / distance, 0.88, 1.14));
+    pinchDistance = distance;
+    event.preventDefault();
+  };
+  const onPointerEnd = (event) => {
+    pointers.delete(event.pointerId);
+    if (pointers.size < 2) pinchDistance = 0;
+  };
+  const onLost = (event) => {
+    event.preventDefault();
+    contextLost = true;
+    document.body.dataset.orbContext = "lost";
+  };
+  const onRestored = () => {
+    contextLost = false;
+    document.body.dataset.orbContext = "ready";
+    onResize();
+  };
+  renderer.domElement.addEventListener("webglcontextlost", onLost);
+  renderer.domElement.addEventListener("webglcontextrestored", onRestored);
+  container.addEventListener("wheel", onWheel, { passive: false });
+  renderer.domElement.addEventListener("pointerdown", onPointerDown);
+  renderer.domElement.addEventListener("pointermove", onPointerMove, { passive: false });
+  renderer.domElement.addEventListener("pointerup", onPointerEnd);
+  renderer.domElement.addEventListener("pointercancel", onPointerEnd);
+  window.addEventListener("resize", onResize);
+  const resizeObserver = new ResizeObserver(onResize);
+  resizeObserver.observe(container);
+  setPresentation(document.body.classList.contains("expanded"));
+  document.body.dataset.orbContext = "ready";
+  resetView();
+  onResize();
+  const clock = new Clock();
+  const waveProg = [0, 0.33, 0.66];
+  const animate = () => {
+    if (disposed) return;
+    raf = requestAnimationFrame(animate);
+    if (document.hidden || contextLost) return;
+    const timestamp = performance.now();
+    if (timestamp - lastRender < 1e3 / 60 - 1) return;
+    const dt = Math.min((timestamp - lastRender) / 1e3, 0.08);
+    lastRender = timestamp;
+    const time = clock.getElapsedTime();
+    const targetEnergy = Math.max(audioLevel, status === "speaking" ? 0.55 : status === "listening" ? 0.3 : 0.08);
+    energy = MathUtils.lerp(energy, targetEnergy, 1 - Math.exp(-dt * 9.5));
+    const activityMult = (status === "speaking" ? 1.6 : status === "processing" ? 1.8 : 1) * speed;
+    const pulseFactor = 1 + Math.sin(time * pulseHz * Math.PI * 2) * (0.04 + energy * 0.28);
+    nucleusMesh.scale.setScalar(pulseFactor * (1 + energy * 0.15));
+    plasmaMesh.scale.setScalar(pulseFactor);
+    auraMesh.scale.setScalar(pulseFactor * 1.02);
+    coronaShellMesh.scale.setScalar(pulseFactor * 1.05);
+    plasmaUniforms.uTime.value = time * activityMult;
+    plasmaUniforms.uEnergy.value = energy;
+    coreGroup.rotation.y += dt * 0.22 * activityMult;
+    coreGroup.rotation.x = Math.sin(time * 0.35) * 0.08;
+    coronaSprite.scale.setScalar(3.6 * pulseFactor * (1 + energy * 0.52));
+    coronaSpriteMat.opacity = Math.min(1, 0.72 + energy * 0.4);
+    shockwaves.forEach((sw, wIdx) => {
+      waveProg[wIdx] += dt * (0.45 + energy * 0.9);
+      if (waveProg[wIdx] > 1) waveProg[wIdx] = 0;
+      const prog = waveProg[wIdx];
+      const maxR = coreRadius * 3.4;
+      const curR = coreRadius * 1.05 + prog * (maxR - coreRadius * 1.05);
+      sw.scale.setScalar(curR);
+      const alpha = Math.sin(prog * Math.PI) * (status === "listening" || status === "speaking" ? 0.4 + energy * 0.45 : 0.08);
+      const swShaderMat = sw.material;
+      swShaderMat.uniforms.uAlpha.value = alpha;
+    });
+    const positions = quantumHalo.geometry.attributes.position.array;
+    for (let i = 0; i < particleCount; i++) {
+      particleThetas[i] += dt * (particleSpeeds[i] * 0.32) * activityMult;
+      const th = particleThetas[i];
+      const ph = particlePhis[i] + Math.sin(time * 0.5 + th) * 0.04;
+      const baseR = particleRadii[i];
+      const r = baseR * (1 + energy * 0.22 * Math.sin(th * 2 + time * 2.5));
+      positions[i * 3] = r * Math.sin(ph) * Math.cos(th);
+      positions[i * 3 + 1] = r * Math.cos(ph);
+      positions[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
+    }
+    quantumHalo.geometry.attributes.position.needsUpdate = true;
+    if (bgField.visible) {
+      bgField.rotation.y += dt * 8e-3;
+    }
+    controls.update();
+    renderer.render(scene, camera);
+    frames++;
+  };
+  raf = requestAnimationFrame(animate);
   return {
-    rotateBy(dx, dy) {
-      controls.rotateLeft(dx);
-      controls.rotateUp(dy);
-      controls.update();
-    },
-    zoomBy(f) {
-    },
-    zoomIn() {
-    },
-    zoomOut() {
-    },
-    resetView() {
-    },
-    setStatus(status) {
-      currentStatus = status;
-      if (status === "speaking") {
-        updateColors(689407, 61695);
-      } else if (status === "listening") {
-        updateColors(3199320, 689407);
-      } else if (status === "processing") {
-        updateColors(12540658, 12616956);
-      } else {
-        updateColors(61695, 9133302);
-      }
-    },
-    setDynamics(s, p, a) {
-    },
-    updateColors(p, s) {
-      primaryColorHex = p;
-      secondaryColorHex = s;
-      innerLineMaterial.color.setHex(p);
-      outerLineMaterial.color.setHex(s);
-      particleMaterial.color.setHex(p);
-      fresnelShaderMaterial.uniforms.uColor.value.setHex(p);
-      proceduralDotShaderMaterial.uniforms.uPrimaryColor.value.setHex(p);
-      proceduralDotShaderMaterial.uniforms.uSecondaryColor.value.setHex(s);
-    },
-    resize(w, h) {
-    },
-    getCameraDistance() {
-      return 4.2;
-    },
-    dispose() {
+    rotateBy,
+    zoomBy,
+    zoomIn: () => zoomBy(0.82),
+    zoomOut: () => zoomBy(1.22),
+    resetView,
+    setStatus,
+    setDynamics,
+    setPresentation,
+    setAudioLevel,
+    getCameraDistance,
+    getCameraPosition,
+    getDiagnostics,
+    dispose: () => {
       disposed = true;
+      cancelAnimationFrame(raf);
+      resizeObserver.disconnect();
+      window.removeEventListener("resize", onResize);
+      renderer.domElement.removeEventListener("webglcontextlost", onLost);
+      renderer.domElement.removeEventListener("webglcontextrestored", onRestored);
+      container.removeEventListener("wheel", onWheel);
+      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
+      renderer.domElement.removeEventListener("pointermove", onPointerMove);
+      renderer.domElement.removeEventListener("pointerup", onPointerEnd);
+      renderer.domElement.removeEventListener("pointercancel", onPointerEnd);
+      controls.dispose();
+      scene.traverse((object) => {
+        const mesh = object;
+        mesh.geometry?.dispose();
+        const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+        materials.forEach((material) => {
+          const anyMat = material;
+          anyMat.map?.dispose();
+          material.dispose();
+        });
+      });
+      coronaTex.dispose();
+      particleTex.dispose();
+      renderer.dispose();
+      renderer.domElement.remove();
     }
   };
 }
-var VictorOrb3DScene = class {
-  api;
-  constructor(container, initialConfig) {
-    this.api = createOrbScene(container, initialConfig.primaryColorHex);
-  }
-  setStatus(status) {
-    this.api.setStatus(status);
-  }
+window.initOrb = (containerId) => {
+  const container = document.getElementById(containerId);
+  if (!container) throw new Error(`Orb container '${containerId}' was not found.`);
+  window.victorOrb?.dispose();
+  window.victorOrb = createOrbScene(container);
 };
-if (typeof window !== "undefined") {
-  window.initOrb = function(containerId) {
-    const container = document.getElementById(containerId);
-    window.victorOrb = new VictorOrb3DScene(container, {
-      primaryColorHex: 61695,
-      secondaryColorHex: 9133302,
-      rotationSpeed: 6e-3,
-      pulseHz: 2,
-      isAudioActive: false
-    });
-  };
-}
 export {
-  VictorOrb3DScene,
   createOrbScene
 };
 /*! Bundled license information:

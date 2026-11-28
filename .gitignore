@@ -42,6 +42,10 @@ notes/*.json
 data/vector_store/
 data/*.db
 data/memory.db
+data/audit.jsonl
+data/scheduled_tasks.json
+data/victor_adaptive_profile.json
+data/adaptive_tools/
 *.pt
 *.onnx
 *.bin

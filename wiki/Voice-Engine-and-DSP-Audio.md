@@ -20,7 +20,7 @@ VICTOR features an extensive voice mimicry library spanning comic icons, anime h
 
 | Category | Available Personas |
 | :--- | :--- |
-| **Sci-Fi & Cyber** | **Optimus Prime** (Default), Lord Megatron, Ultron, J.A.R.V.I.S. |
+| **Sci-Fi & Cyber** | **Optimus Prime** (Default), Lord Megatron, Ultron, Victor |
 | **Heroes & Anti-Heroes**| Batman (The Dark Knight), Deadpool (Wade Wilson), Drill Sergeant |
 | **Anime & Shinobi** | Son Goku, Naruto Uzumaki, Monkey D. Luffy, Killer Bee, Obito Uchiha, Prince Vegeta, Roronoa Zoro, Satoru Gojo |
 

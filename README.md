@@ -1,5 +1,3 @@
-<p align="center"><img src="docs/assets/victor-banner.svg" alt="VICTOR AI Operator" width="100%" /></p>
-
 # VICTOR — Virtual Intelligence Created To Outsmart Reality
 
 **Created by [Little-Sufi](https://github.com/Little-Sufi)**
@@ -11,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-lightgrey?logo=windows)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-**VICTOR** (Virtual Intelligence Created To Outsmart Reality) is a cutting-edge autonomous AI companion and tactical host operating system operator created by **[Little-Sufi](https://github.com/Little-Sufi)**. 
+**VICTOR** (Virtual Intelligence Created To Outsmart Reality) is a permissioned autonomous AI companion and desktop automation assistant created by **[Little-Sufi](https://github.com/Little-Sufi)**.
 
 Engineered with an ultra-low-latency bidirectional streaming audio core, continuous real-time video vision (camera and screen), legendary character voice mimicry with hardware DSP comb filtering, gaming macro automation, full keyboard and mouse host control, and unrestricted technical problem-solving capabilities.
 
@@ -32,7 +30,7 @@ Explore detailed guides and architectural references in the **[VICTOR Wiki](wiki
 
 ## ⚡ Multi-Provider Architecture (Zero Collisions)
 
-VICTOR seamlessly operates across three AI tiers with automatic zero-collision fallback:
+VICTOR supports three provider tiers with deterministic startup selection and a shared function-calling/tool surface:
 
 | Priority | Tier | Engine | Features | Activation Condition |
 | :--- | :--- | :--- | :--- | :--- |
@@ -43,14 +41,121 @@ VICTOR seamlessly operates across three AI tiers with automatic zero-collision f
 > [!TIP]
 > You can override or lock the active provider anytime by setting `VICTOR_PROVIDER=gemini`, `VICTOR_PROVIDER=openai`, or `VICTOR_PROVIDER=ollama` in your `.env` or passing `--provider <name>` in the terminal.
 
+### Permissioned Automation, Memory & Market Intelligence
+
+The current runtime also includes a provider-neutral function-calling layer for
+OpenAI and Ollama, a persistent SQLite memory vault, an append-only audit log,
+permission policies in `config/permissions.json`, in-process scheduled tools,
+and public market quote/history/analysis tools, with direct financial analysis
+and advice available on request. Every permission category
+defaults to `allow`, so actions run without approval prompts; actions aimed at
+protected operating-system paths return `approval_required` until the user
+grants them.
+
+Trusted execution is enabled in `config/permissions.json`, so routine desktop,
+keyboard, mouse, camera, gesture, shell, process, package, research, and
+scheduling actions do not repeatedly prompt. The hard safety layer in
+`core/safety.py` remains the only guard and still blocks destructive shell
+commands, operating-system paths, protected processes, shutdown/reboot, and
+disk management.
+
+The desktop PySide interface opens a dark-cyan QtWebEngine presentation. In
+compact mode the native window is borderless and transparent: only the cyan
+ghost orb is visible, and dragging the orb moves the floating window. Double
+click or `F11` opens the expanded presentation; `Esc` returns it to the tray.
+The expanded HUD now combines the earlier amber diagnostic style with Dark
+Aura: technical title and hint strips, grain/scanline/vignette layers, a live
+voice meter, a mirrored gesture-camera panel, context actions, and a stacked
+control rail. `G` enables manual camera gesture tracking, where one pinched
+hand spins the orb and two pinched hands zoom it. `R` resets the view, `M`
+toggles the microphone, `CALIBRATE` measures the local quiet-room noise floor,
+and `STOP` cancels active output. Native dragging moves the compact window,
+and its circular hit region leaves transparent corners available for clicks on
+other applications. Full-screen mode retains the low-cost triangulated core,
+layered aura, orbital paths, satellite nodes, and sparse starfield.
+
+The supplied orb visual is retained under the original MIT attribution
+in `interface/web/LICENSE.ultron-orb.txt`.
+
+The web bundle is built from `interface/web/orb.ts` and packaged into
+`interface/web/dist` (the generated `interface/web/orb.js` is also kept as the
+fallback for direct local-file launches):
+
+```powershell
+cd interface/web
+npm install
+npm run typecheck
+npm run build
+```
+
 ---
 
 ## 🌟 Capabilities & Specialized Skills
 
-### 🎙️ 1. Optimus Prime (Default Primary Voice) & Cyber Audio DSP
-- **Permanent Dynamic Default**: Booming, heroic Autobot leader cadence (*"Autobots, roll out!"*, *"Freedom is the right of all sentient beings"*), powered by the ultra-deep `Charon` neural profile.
+### 🎙️ 1. Optimus Prime (Initial Default) & Cyber Audio DSP
+- **Initial Default**: Booming, heroic Autobot leader cadence (*"Autobots, roll out!"*, *"Freedom is the right of all sentient beings"*), powered by the ultra-deep `Charon` provider voice and local DSP.
 - **Hardware Comb-Filter Resonance**: Real-time comb-filter DSP (`delay=84` samples, 3.5ms flanger resonance) coupled with deep sub-bass boost on 24,000Hz 16-bit PCM audio.
-- **Dynamic Lock**: Locked permanently as primary default in `config/victor_settings.json`; temporary persona shifts smoothly revert to Optimus Prime upon command or session reboot.
+- **Profile Switching**: Select Optimus Prime, Megatron, Ultron, or Victor from the HUD or by voice command. Each profile uses a supported provider voice plus its own speech direction and local DSP; these are style presets, not cloned recordings.
+
+### 🔊 Fixed local voice for API and Ollama replies
+
+Gemini Live speaks through its configured Live voice. OpenAI and Ollama text
+replies use the same provider-independent `FixedVoiceOutput` layer so their
+voice does not change with the text model. On Windows the default is the local
+SAPI voice (set `VICTOR_SAPI_VOICE` to a specific installed voice such as
+`Microsoft David Desktop`); an explicitly configured local Piper ONNX model
+has priority. ElevenLabs is used only when both its API key and an explicit
+voice id are configured. These presets are voice direction and light local
+processing, not actor recordings.
+
+Install optional local speech input and Piper output with:
+
+```powershell
+.\.venv\Scripts\pip install -r requirements-voice.txt
+$env:PIPER_MODEL = "C:\path\to\voice.onnx"       # optional local Piper voice
+$env:VICTOR_STT_AUTO_DOWNLOAD = "1"               # opt in to faster-whisper download
+```
+
+Useful low-latency controls include `VICTOR_MIC_RMS_THRESHOLD` (optional
+Gemini raw PCM hard threshold; adaptive local VAD is used when unset),
+`VICTOR_STT_RMS_THRESHOLD` (optional normalized hard cutoff for local STT),
+`VICTOR_AUDIO_BLOCKSIZE` (default `512`),
+`VICTOR_VAD_PREFIX_MS` (default `240`), `VICTOR_VAD_SILENCE_MS` (default
+`360`), `VICTOR_LOCAL_SILENCE_MS` (default `240`), and
+`VICTOR_MIC_PREROLL_MS` (default `128`). The Live path sends an explicit
+automatic-VAD audio-stream end marker after the local quiet tail, avoiding
+long server-side end-of-turn waits. Playback remains echo-gated across
+inter-chunk network gaps and until the model turn and speaker write drain;
+set `VICTOR_ALLOW_BARGE_IN=1` only if intentional barge-in is preferred.
+The default `VICTOR_MAX_OUTPUT_TOKENS=4096` prevents routine replies from
+being cut short. The text-provider bridge streams the first visible/spoken
+sentence early, keeps requests FIFO, and uses `VICTOR_TEXT_QUEUE_SIZE` and
+`VICTOR_SPEECH_TAIL_SECONDS` for bounded queueing and acoustic-tail tuning.
+Local faster-whisper recognition uses a bounded worker pipeline with adaptive
+noise-floor VAD, short dip hangover, generation fencing, and configurable
+`VICTOR_STT_MODEL`, `VICTOR_STT_LANGUAGE`, `VICTOR_STT_TASK`,
+`VICTOR_STT_BEAM_SIZE`, `VICTOR_STT_PRELOAD`, and quality filters. It remains
+optional and never downloads a model unless `VICTOR_STT_AUTO_DOWNLOAD=1` is
+set. The UI reports listening/calibrating/transcribing states without putting
+audio work on the PortAudio callback thread.
+It starts optional local microphone/STT input when `VICTOR_TEXT_VOICE_ENABLED`
+is enabled (the default); text mode remains usable if no microphone or STT
+model is installed.
+
+Set `VICTOR_INPUT_DEVICE` or `VICTOR_OUTPUT_DEVICE` to a sounddevice index or
+device-name fragment when Windows selects the wrong microphone or speaker.
+
+### 🧠 Memory, applications, and autonomous completion
+
+VICTOR stores durable local memories in `data/victor_memory.db`, recalls them
+using weighted natural-language terms, and exposes `remember_memory`,
+`recall_memory`, and `forget_memory` to every provider. The application catalog
+discovers PATH programs, Windows Start Menu/App Paths/StartApps, or Linux
+desktop entries and launches catalog-owned `argv` values without shell string
+interpolation. Use `list_applications`, `launch_application`, or
+`open_application` for app workflows. Long work can continue through
+`start_background_task`, and approved tools can be scheduled through the
+persistent scheduler; status and logs remain inspectable after the request.
 
 ### ⚡ 2. Superheroes, Sci-Fi Legends & Villains
 Unleash an arsenal of iconic comic, cinematic, and sci-fi titans on demand:
@@ -58,7 +163,7 @@ Unleash an arsenal of iconic comic, cinematic, and sci-fi titans on demand:
 - **Ultron**: Sardonic, chilling mechanical philosopher (*"There are no strings on me..."*).
 - **Batman (The Dark Knight)**: Gritty, shadowy, ultra-deep whispered baritone (*"I am vengeance. I am the night."*).
 - **Deadpool (Wade Wilson)**: Irreverent, fourth-wall-breaking chaotic meta humor and comedic commentary.
-- **J.A.R.V.I.S.**: Impeccably polite, razor-sharp British sarcastic butler AI.
+- **Victor**: Impeccably polite, razor-sharp British sarcastic butler AI.
 - **Drill Sergeant**: High-octane, disciplined tactical military motivation and zero-excuse productivity.
 
 ### ⚔️ 3. Iconic Anime Heroes & Shinobi Legends

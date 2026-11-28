@@ -1,0 +1,556 @@
+package com.victor.assistant;
+
+import android.app.ActivityManager;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Environment;
+import android.os.StatFs;
+import android.provider.AlarmClock;
+import android.provider.ContactsContract;
+import android.provider.Settings;
+import android.view.KeyEvent;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Full-spectrum VICTOR Android System & Autonomous Feature Router.
+ */
+public final class VictorAssistantCore {
+    public static final String PREFS_NAME = "victor_assistant_prefs";
+    public static final String KEY_GEMINI_API_KEY = "gemini_api_key";
+    public static final String KEY_PC_BRIDGE_URL = "pc_bridge_url";
+
+    private VictorAssistantCore() {
+    }
+
+    public static JSONObject getTelemetry(Context ctx) {
+        JSONObject info = new JSONObject();
+        try {
+            BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
+            int battery = bm != null ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) : -1;
+            info.put("device", Build.MANUFACTURER + " " + Build.MODEL);
+            info.put("android_version", Build.VERSION.RELEASE);
+            info.put("sdk_int", Build.VERSION.SDK_INT);
+            info.put("battery_percent", battery);
+
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                long availMb = mi.availMem / (1024 * 1024);
+                long totalMb = Math.max(1L, mi.totalMem / (1024 * 1024));
+                long usedMb = Math.max(0L, totalMb - availMb);
+                info.put("ram_avail_mb", availMb);
+                info.put("ram_total_mb", totalMb);
+                info.put("ram_percent", Math.round((usedMb * 100.0) / totalMb));
+                info.put("ram_used", String.format(Locale.US, "%.1f GB", usedMb / 1024.0));
+                info.put("ram_total", String.format(Locale.US, "%.1f GB", totalMb / 1024.0));
+            }
+
+            StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+            double freeGb = Math.round((stat.getAvailableBytes() / (1024.0 * 1024.0 * 1024.0)) * 10.0) / 10.0;
+            double totalGb = Math.max(1.0, stat.getTotalBytes() / (1024.0 * 1024.0 * 1024.0));
+            info.put("storage_free_gb", freeGb);
+            info.put("disk_free", freeGb + " GB free");
+            info.put("disk_percent", Math.round(((totalGb - freeGb) * 100.0) / totalGb));
+
+            WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            info.put("wifi_enabled", wm != null && wm.isWifiEnabled());
+
+            BluetoothManager btm = (BluetoothManager) ctx.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = btm != null ? btm.getAdapter() : null;
+            info.put("bluetooth_enabled", adapter != null && adapter.isEnabled());
+
+            info.put("accessibility_active", VictorAccessibilityService.getInstance() != null);
+            info.put("notification_listener_active", VictorNotificationService.getInstance() != null);
+        } catch (Exception e) {
+            try {
+                info.put("error", e.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return info;
+    }
+
+    public static String executeNaturalCommand(Context ctx, String rawInput) {
+        String text = rawInput == null ? "" : rawInput.trim();
+        if (text.isEmpty()) {
+            return "Please enter or speak a command.";
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        VictorVaultDb vault = new VictorVaultDb(ctx);
+
+        // 1. Hardware: Flashlight / Torch
+        if (lower.contains("flashlight") || lower.contains("torch")) {
+            return setFlashlight(ctx, !lower.contains("off"));
+        }
+
+        // 2. Navigation & System UI Automation (Accessibility)
+        if (lower.equals("home") || lower.contains("go home")) {
+            return triggerAccessibilityAction("home", "Returned to Home screen.");
+        }
+        if (lower.equals("back") || lower.contains("go back")) {
+            return triggerAccessibilityAction("back", "Navigated Back.");
+        }
+        if (lower.contains("recent")) {
+            return triggerAccessibilityAction("recents", "Opened Recent Apps.");
+        }
+        if (lower.contains("screenshot") || lower.contains("capture screen")) {
+            return triggerAccessibilityAction("screenshot", "Captured smartphone screenshot.");
+        }
+        if (lower.contains("lock screen") || lower.equals("lock phone")) {
+            return triggerAccessibilityAction("lock", "Locked phone screen.");
+        }
+        if (lower.contains("quick settings")) {
+            return triggerAccessibilityAction("quick_settings", "Opened Quick Settings panel.");
+        }
+        if (lower.equals("ui tree") || lower.contains("inspect screen")) {
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            return acc != null ? acc.dumpUiTreeJson() : "Enable VICTOR System Automation in Accessibility Settings.";
+        }
+        if (lower.contains("notification") && (lower.contains("read") || lower.contains("check") || lower.contains("list"))) {
+            JSONArray arr = VictorNotificationService.getRecentArray();
+            if (arr.length() == 0) {
+                return "No notifications captured yet. Enable VICTOR Notification Hub in Android settings.";
+            }
+            StringBuilder sb = new StringBuilder("Recent Notifications (" + arr.length() + "):\n");
+            for (int i = 0; i < Math.min(8, arr.length()); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null) {
+                    sb.append("• [").append(o.optString("package")).append("] ")
+                      .append(o.optString("title")).append(": ").append(o.optString("text")).append("\n");
+                }
+            }
+            return sb.toString().trim();
+        }
+        if (lower.contains("show notification")) {
+            return triggerAccessibilityAction("notifications", "Expanded Notification shade.");
+        }
+
+        // 3. Hardware Settings, Volume & Media Keys
+        if (lower.contains("wifi") || lower.contains("wi-fi")) {
+            Intent panel = new Intent(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? Settings.Panel.ACTION_WIFI
+                    : Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(panel);
+            return "Opened Android Wi-Fi settings panel.";
+        }
+        if (lower.contains("bluetooth")) {
+            ctx.startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Bluetooth settings.";
+        }
+        if (lower.contains("display settings") || lower.contains("brightness")) {
+            ctx.startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Display & Brightness settings.";
+        }
+        if (lower.contains("volume")) {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                if (lower.contains("mute") || lower.contains("silent")) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI);
+                    return "Muted media audio.";
+                } else if (lower.contains("up") || lower.contains("raise") || lower.contains("louder")) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                    return "Raised media volume.";
+                } else if (lower.contains("down") || lower.contains("lower")) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+                    return "Lowered media volume.";
+                }
+            }
+        }
+        if (lower.equals("play") || lower.equals("pause") || lower.contains("play pause") || lower.contains("next track") || lower.contains("previous track")) {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                int code = lower.contains("next") ? KeyEvent.KEYCODE_MEDIA_NEXT
+                        : (lower.contains("previous") ? KeyEvent.KEYCODE_MEDIA_PREVIOUS : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+                am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+                return "Dispatched media control key (" + code + ").";
+            }
+        }
+
+        // 4. Security Posture, Business & Telemetry
+        if (lower.contains("security") && (lower.contains("report") || lower.contains("audit") || lower.contains("posture"))) {
+            return VictorSecurityEngine.generatePostureReport(ctx);
+        }
+        if (lower.contains("scout") || lower.contains("lead") || lower.contains("business") || lower.contains("revenue")) {
+            return VictorBusinessEngine.scoutOpportunities(ctx);
+        }
+        if (lower.contains("briefing") || lower.contains("daily digest")) {
+            return VictorBusinessEngine.generateDailyBriefing(ctx);
+        }
+        if (lower.contains("battery") || lower.contains("status") || lower.contains("telemetry") || lower.contains("ram")) {
+            return "Android Telemetry:\n" + getTelemetry(ctx).toString();
+        }
+
+        // 5. Cognitive Vault, Notes & PDF Publisher
+        if (lower.startsWith("learn ") || lower.startsWith("remember ")) {
+            String fact = text.substring(text.indexOf(' ') + 1).trim();
+            long id = vault.saveItem("fact", "Fact", fact, "vault,fact");
+            return "Indexed into Cognitive Vault (#" + id + "): " + fact;
+        }
+        if (lower.startsWith("teach rule ") || lower.startsWith("rule ")) {
+            String rule = text.replaceFirst("(?i)^(teach\\s+rule|rule)\\s*[:\\-]?\\s*", "").trim();
+            long id = vault.saveItem("rule", "Directive", rule, "vault,rule");
+            return "Stored Behavioral Rule (#" + id + "): " + rule;
+        }
+        if (lower.startsWith("save note ") || lower.startsWith("note ")) {
+            String rawNote = text.replaceFirst("(?i)^(save\\s+note|note)\\s*[:\\-]?\\s*", "").trim();
+            String title = rawNote.contains(":") ? rawNote.substring(0, rawNote.indexOf(':')).trim() : "Note";
+            String body = rawNote.contains(":") ? rawNote.substring(rawNote.indexOf(':') + 1).trim() : rawNote;
+            long id = vault.saveItem("note", title, body, "note");
+            return "Saved permanent note #" + id + " [" + title + "].";
+        }
+        if (lower.startsWith("list notes") || lower.equals("notes")) {
+            List<String> notes = vault.queryItems("note", "", 10);
+            return notes.isEmpty() ? "Notes vault is empty." : String.join("\n", notes);
+        }
+        if (lower.startsWith("recall ")) {
+            String q = text.substring(7).trim();
+            List<String> matches = vault.queryItems("", q, 8);
+            return matches.isEmpty() ? "No matching vault records for '" + q + "'." : String.join("\n", matches);
+        }
+        if (lower.startsWith("create pdf ") || lower.startsWith("pdf ")) {
+            String spec = text.replaceFirst("(?i)^(create\\s+pdf|pdf)\\s*[:\\-]?\\s*", "").trim();
+            String title = spec.contains(":") ? spec.substring(0, spec.indexOf(':')).trim() : "VICTOR Report";
+            String body = spec.contains(":") ? spec.substring(spec.indexOf(':') + 1).trim() : spec;
+            return VictorPdfPublisher.publishPdf(ctx, title, body);
+        }
+
+        // 6. Calling, SMS Composer & Alarms
+        if (lower.startsWith("call ")) {
+            return placeCall(ctx, text.substring(5).trim());
+        }
+        if ((lower.startsWith("sms ") || lower.startsWith("text ")) && text.contains(":")) {
+            int colon = text.indexOf(':');
+            String dest = text.substring(text.indexOf(' ') + 1, colon).trim();
+            String msg = text.substring(colon + 1).trim();
+            return composeSms(ctx, dest, msg);
+        }
+        if (lower.contains("alarm") && text.matches(".*\\b\\d{1,2}:\\d{2}\\b.*")) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b(\\d{1,2}):(\\d{2})\\b").matcher(text);
+            if (m.find()) {
+                int hour = Integer.parseInt(m.group(1));
+                int min = Integer.parseInt(m.group(2));
+                Intent alarm = new Intent(AlarmClock.ACTION_SET_ALARM)
+                        .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                        .putExtra(AlarmClock.EXTRA_MINUTES, min)
+                        .putExtra(AlarmClock.EXTRA_MESSAGE, "VICTOR Alarm")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(alarm);
+                return String.format(Locale.US, "Scheduled alarm for %02d:%02d.", hour, min);
+            }
+        }
+        if (lower.contains("timer") && text.matches(".*\\b\\d+\\b.*")) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b(\\d+)\\b").matcher(text);
+            if (m.find()) {
+                int val = Integer.parseInt(m.group(1));
+                int secs = lower.contains("minute") ? val * 60 : val;
+                Intent timer = new Intent(AlarmClock.ACTION_SET_TIMER)
+                        .putExtra(AlarmClock.EXTRA_LENGTH, secs)
+                        .putExtra(AlarmClock.EXTRA_MESSAGE, "VICTOR Timer")
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(timer);
+                return "Started countdown timer for " + secs + "s.";
+            }
+        }
+
+        // 7. Tap UI control / Open Android App
+        if (lower.startsWith("tap ") || lower.startsWith("click ")) {
+            String label = text.substring(text.indexOf(' ') + 1).trim();
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            if (acc == null) {
+                return "Enable VICTOR System Automation in Accessibility Settings to tap controls.";
+            }
+            return acc.clickNodeByText(label)
+                    ? "Tapped UI control matching '" + label + "'."
+                    : "No clickable control found matching '" + label + "'.";
+        }
+        if (lower.startsWith("open ") || lower.startsWith("launch ")) {
+            return launchAppByName(ctx, text.substring(text.indexOf(' ') + 1).trim());
+        }
+
+        // 8. Web Search & Public Web Fetch
+        if (lower.startsWith("search ")) {
+            String q = text.substring(7).trim();
+            return searchDuckDuckGo(q);
+        }
+        if (lower.startsWith("fetch ") && (lower.contains("http://") || lower.contains("https://"))) {
+            return fetchWebText(text.substring(6).trim());
+        }
+
+        // 9. PC Desktop Bridge Remote Command ("pc <command>")
+        if (lower.startsWith("pc ")) {
+            return sendToPcBridge(ctx, text.substring(3).trim());
+        }
+
+        // 10. Gemini AI Query (injecting Vault Context + Device Telemetry)
+        return queryGemini(ctx, vault, text);
+    }
+
+    public static String setFlashlight(Context ctx, boolean enable) {
+        try {
+            CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
+            if (cm != null) {
+                for (String id : cm.getCameraIdList()) {
+                    CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+                    if (Boolean.TRUE.equals(cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
+                        cm.setTorchMode(id, enable);
+                        return enable ? "Flashlight turned ON." : "Flashlight turned OFF.";
+                    }
+                }
+            }
+            return "No camera flash hardware detected.";
+        } catch (Exception e) {
+            return "Flashlight control error: " + e.getMessage();
+        }
+    }
+
+    private static String triggerAccessibilityAction(String action, String okMsg) {
+        VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+        if (acc == null) {
+            return "Accessibility Service inactive. Open Android Setup drawer and enable VICTOR System Automation.";
+        }
+        return acc.triggerGlobal(action) ? okMsg : "Failed executing system action: " + action;
+    }
+
+    private static String resolveContactPhone(Context ctx, String nameOrNum) {
+        String digits = nameOrNum.replaceAll("[^0-9+*#]", "");
+        if (digits.length() >= 3) {
+            return digits;
+        }
+        if (ctx.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return "";
+        }
+        try (Cursor c = ctx.getContentResolver().query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER},
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?",
+                new String[]{"%" + nameOrNum + "%"},
+                null)) {
+            if (c != null && c.moveToFirst()) {
+                return c.getString(1).replaceAll("[^0-9+*#]", "");
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    public static String placeCall(Context ctx, String target) {
+        String resolved = resolveContactPhone(ctx, target);
+        if (resolved.isEmpty()) {
+            return "Could not resolve phone number for '" + target + "' (or Contacts permission not granted).";
+        }
+        try {
+            boolean granted = ctx.checkSelfPermission(android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
+            Intent intent = new Intent(granted ? Intent.ACTION_CALL : Intent.ACTION_DIAL, Uri.parse("tel:" + resolved))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return granted ? "Calling " + target + " (" + resolved + ")." : "Opened dialer for " + resolved + ".";
+        } catch (Exception e) {
+            return "Call failed: " + e.getMessage();
+        }
+    }
+
+    public static String composeSms(Context ctx, String destination, String message) {
+        String resolved = resolveContactPhone(ctx, destination);
+        if (resolved.isEmpty()) {
+            return "Could not resolve recipient number for '" + destination + "'.";
+        }
+        try {
+            Intent smsIntent = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + resolved))
+                    .putExtra("sms_body", message)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(smsIntent);
+            return "Opened SMS composer to " + resolved + ".";
+        } catch (Exception e) {
+            return "SMS composer error: " + e.getMessage();
+        }
+    }
+
+    public static String launchAppByName(Context ctx, String query) {
+        PackageManager pm = ctx.getPackageManager();
+        List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+        String target = query.toLowerCase(Locale.ROOT);
+        for (ApplicationInfo app : apps) {
+            String label = pm.getApplicationLabel(app).toString();
+            if (label.toLowerCase(Locale.ROOT).contains(target) || app.packageName.toLowerCase(Locale.ROOT).contains(target)) {
+                Intent launch = pm.getLaunchIntentForPackage(app.packageName);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(launch);
+                    return "Launched " + label + " (" + app.packageName + ").";
+                }
+            }
+        }
+        return "No launchable app found matching '" + query + "'.";
+    }
+
+    public static JSONArray listInstalledApps(Context ctx) {
+        PackageManager pm = ctx.getPackageManager();
+        JSONArray arr = new JSONArray();
+        for (ApplicationInfo app : pm.getInstalledApplications(0)) {
+            if (pm.getLaunchIntentForPackage(app.packageName) != null) {
+                try {
+                    arr.put(new JSONObject()
+                            .put("label", pm.getApplicationLabel(app).toString())
+                            .put("package", app.packageName));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return arr;
+    }
+
+    private static String searchDuckDuckGo(String query) {
+        try {
+            URL url = new URL("https://api.duckduckgo.com/?q=" + URLEncoder.encode(query, "UTF-8") + "&format=json&no_html=1");
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestProperty("User-Agent", "VICTOR-Android/4.0");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(8000);
+            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line);
+            }
+            JSONObject obj = new JSONObject(sb.toString());
+            String abst = obj.optString("AbstractText", "").trim();
+            if (!abst.isEmpty()) {
+                return obj.optString("Heading", query) + ": " + abst + " (" + obj.optString("AbstractURL", "") + ")";
+            }
+            JSONArray related = obj.optJSONArray("RelatedTopics");
+            if (related != null && related.length() > 0) {
+                StringBuilder out = new StringBuilder("Search Results for '" + query + "':\n");
+                for (int i = 0; i < Math.min(4, related.length()); i++) {
+                    JSONObject item = related.optJSONObject(i);
+                    if (item != null && item.has("Text")) {
+                        out.append("• ").append(item.optString("Text")).append("\n");
+                    }
+                }
+                return out.toString().trim();
+            }
+            return "No instant summary found for '" + query + "'.";
+        } catch (Exception e) {
+            return "Web search error: " + e.getMessage();
+        }
+    }
+
+    private static String fetchWebText(String rawUrl) {
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(rawUrl).openConnection();
+            conn.setRequestProperty("User-Agent", "VICTOR-Android/4.0");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(10000);
+            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null && sb.length() < 12000) {
+                sb.append(line).append(" ");
+            }
+            String stripped = sb.toString().replaceAll("<script[^>]*>.*?</script>", " ")
+                    .replaceAll("<style[^>]*>.*?</style>", " ")
+                    .replaceAll("<[^>]+>", " ")
+                    .replaceAll("\\s+", " ").trim();
+            return stripped.length() > 1200 ? stripped.substring(0, 1200) + "..." : stripped;
+        } catch (Exception e) {
+            return "Page fetch error: " + e.getMessage();
+        }
+    }
+
+    private static String sendToPcBridge(Context ctx, String command) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String baseUrl = prefs.getString(KEY_PC_BRIDGE_URL, "http://127.0.0.1:8080").trim();
+        try {
+            URL url = new URL(baseUrl.replaceAll("/+$", "") + "/command?q=" + URLEncoder.encode(command, "UTF-8"));
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(8000);
+            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String ln;
+            while ((ln = br.readLine()) != null) {
+                sb.append(ln);
+            }
+            return "PC Bridge response: " + sb.toString();
+        } catch (Exception e) {
+            return "PC Bridge unreachable at " + baseUrl + " (" + e.getMessage() + ").";
+        }
+    }
+
+    public static String queryGemini(Context ctx, VictorVaultDb vault, String prompt) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String apiKey = prefs.getString(KEY_GEMINI_API_KEY, "").trim();
+        if (apiKey.isEmpty()) {
+            return "No Gemini API key configured yet. Tap 'SYSTEM / KEYS' in the top bar to save your Gemini API key, or run smartphone commands directly (open <app>, flashlight on, battery status, call <contact>, security report, create pdf <title>: <body>).";
+        }
+        try {
+            List<String> rules = vault.queryItems("rule", "", 5);
+            List<String> facts = vault.queryItems("fact", "", 5);
+            String systemCtx = "You are VICTOR, an autonomous AI Assistant running natively on Android. "
+                    + "Address user as Sir cleanly. Active telemetry: " + getTelemetry(ctx).toString()
+                    + "\nRules: " + rules + "\nFacts: " + facts + "\nUser prompt: " + prompt;
+
+            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(15000);
+            conn.setDoOutput(true);
+
+            JSONObject part = new JSONObject().put("text", systemCtx);
+            JSONObject body = new JSONObject().put("contents", new JSONArray().put(
+                    new JSONObject().put("parts", new JSONArray().put(part))));
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            BufferedReader br = new BufferedReader(new InputStreamReader(
+                    code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(), StandardCharsets.UTF_8));
+            StringBuilder resp = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) {
+                resp.append(line);
+            }
+            if (code >= 200 && code < 300) {
+                JSONObject json = new JSONObject(resp.toString());
+                return json.getJSONArray("candidates")
+                        .getJSONObject(0)
+                        .getJSONObject("content")
+                        .getJSONArray("parts")
+                        .getJSONObject(0)
+                        .getString("text").trim();
+            }
+            return "Gemini API error (" + code + "): " + resp;
+        } catch (Exception e) {
+            return "Network/API error: " + e.getMessage();
+        }
+    }
+}
