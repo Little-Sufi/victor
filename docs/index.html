@@ -31,7 +31,7 @@ h1 { font-size:clamp(1.8rem,3.6vw,2.6rem); line-height:1.15; margin-bottom:12px;
 .tag { display:inline-block; font-size:.7rem; font-weight:700; color:#67e8f9; margin-bottom:6px; letter-spacing:.04em; }
 .city-wrap { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; margin:20px 0; }
 .city-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px; }
-#cityCanvas { width:100%; height:360px; background:radial-gradient(circle at center,#0b1930 0%,#03060d 100%); border:1px solid var(--border); border-radius:10px; cursor:grab; display:block; }
+#cityCanvas { width:100%; height:430px; background:radial-gradient(circle at center,#0b1930 0%,#03060d 100%); border:1px solid var(--border); border-radius:10px; cursor:grab; display:block; }
 .city-info { font-size:.82rem; color:#7dd3fc; margin-top:8px; min-height:20px; }
 code, pre { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:#03060c; border:1px solid var(--border); border-radius:8px; }
 pre { padding:12px; overflow-x:auto; font-size:.82rem; color:#cbd5e1; margin-top:10px; }
@@ -72,7 +72,7 @@ footer { margin-top:42px; padding-top:18px; border-top:1px solid var(--border); 
           <button class="btn" onclick="filterCity('memory')">Second Brain / Vault</button>
         </div>
       </div>
-      <canvas id="cityCanvas" width="1100" height="360"></canvas>
+      <canvas id="cityCanvas" width="1100" height="430"></canvas>
       <div class="city-info" id="cityInfo">Drag to orbit 3D Neural Memory City · Auto-rotating spatial clusters</div>
     </div>
 
@@ -137,6 +137,19 @@ const EDGES = [
 let rotY = 0.4, rotX = 0.25, dragging = false, lastX = 0, lastY = 0, activeFilter = "all";
 const canvas = document.getElementById("cityCanvas");
 const ctx = canvas.getContext("2d");
+let viewW = 1100, viewH = 430;
+
+function resizeCityCanvas() {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  viewW = Math.max(320, Math.round(rect.width || 1100));
+  viewH = Math.max(320, Math.round(rect.height || 430));
+  canvas.width = Math.round(viewW * dpr);
+  canvas.height = Math.round(viewH * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resizeCityCanvas);
+resizeCityCanvas();
 
 function resetCityCamera() { rotY = 0.4; rotX = 0.25; activeFilter = "all"; }
 function filterCity(cat) {
@@ -159,14 +172,15 @@ function project(n) {
   const x1 = n.x * cy - n.z * sy;
   const z1 = n.x * sy + n.z * cy;
   const y2 = n.y * cx - z1 * sx;
-  const z2 = n.y * sx + z1 * cx + 52;
-  const f = 360 / Math.max(12, z2);
-  return { sx: canvas.width / 2 + x1 * f, sy: canvas.height / 2 - y2 * f, z: z2, scale: f };
+  const z2 = n.y * sx + z1 * cx + 54;
+  const spread = Math.min(viewW, 1140) / 1080;
+  const f = (500 * Math.max(0.65, spread)) / Math.max(14, z2);
+  return { sx: viewW / 2 + x1 * f * 1.32, sy: viewH / 2 - y2 * f * 0.96 + 24, z: z2, scale: f };
 }
 
 function drawCity() {
-  if (!dragging) rotY += 0.004;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!dragging) rotY += 0.0035;
+  ctx.clearRect(0, 0, viewW, viewH);
 
   // Subtle floor grid
   ctx.strokeStyle = "rgba(34,211,238,0.08)";
@@ -191,21 +205,72 @@ function drawCity() {
     ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
   }
 
-  // Depth-sorted nodes
-  Object.values(pts).sort((a, b) => b.z - a.z).forEach(p => {
+  // Depth-sorted nodes (pillars & dots first)
+  const ordered = Object.values(pts).sort((a, b) => b.z - a.z);
+  ordered.forEach(p => {
     const vis = activeFilter === "all" || p.node.cat === activeFilter;
     ctx.globalAlpha = vis ? 1.0 : 0.2;
-    const r = Math.max(3, p.node.size * (p.scale / 8));
-    // 3D building pillar down to grid
+    const r = Math.max(3.5, p.node.size * (p.scale / 8));
     const base = project({ x: p.node.x, y: -10, z: p.node.z });
     ctx.strokeStyle = p.node.color;
     ctx.beginPath(); ctx.moveTo(base.sx, base.sy); ctx.lineTo(p.sx, p.sy); ctx.stroke();
-
     ctx.fillStyle = p.node.color;
     ctx.beginPath(); ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#e2e8f0";
-    ctx.font = "600 11px Inter, system-ui, sans-serif";
-    ctx.fillText(p.node.label, p.sx + r + 5, p.sy + 3);
+    p.r = r;
+    p.vis = vis;
+    ctx.globalAlpha = 1.0;
+  });
+
+  // Collision-avoided label pills
+  ctx.font = "600 11px Inter, system-ui, sans-serif";
+  const labelH = 19;
+  const padX = 7;
+  const labels = ordered.map(p => {
+    const tw = ctx.measureText(p.node.label).width;
+    const w = tw + padX * 2;
+    let lx = p.sx >= viewW / 2 ? p.sx + p.r + 10 : p.sx - p.r - 10 - w;
+    lx = Math.max(8, Math.min(viewW - w - 8, lx));
+    let ly = Math.max(8, Math.min(viewH - labelH - 8, p.sy - labelH / 2));
+    return { p, x: lx, y: ly, w, h: labelH, text: p.node.label, vis: p.vis };
+  });
+
+  for (let iter = 0; iter < 18; iter++) {
+    for (let i = 0; i < labels.length; i++) {
+      for (let j = i + 1; j < labels.length; j++) {
+        const a = labels[i], b = labels[j];
+        if (!a.vis || !b.vis) continue;
+        const overlapX = Math.min(a.x + a.w + 8, b.x + b.w + 8) - Math.max(a.x, b.x);
+        const overlapY = Math.min(a.y + a.h + 5, b.y + b.h + 5) - Math.max(a.y, b.y);
+        if (overlapX > 0 && overlapY > 0) {
+          const push = (overlapY / 2) + 1.0;
+          if (a.y <= b.y) { a.y -= push; b.y += push; }
+          else { b.y -= push; a.y += push; }
+          a.y = Math.max(8, Math.min(viewH - a.h - 8, a.y));
+          b.y = Math.max(8, Math.min(viewH - b.h - 8, b.y));
+        }
+      }
+    }
+  }
+
+  labels.sort((a, b) => Number(a.vis) - Number(b.vis)).forEach(l => {
+    ctx.globalAlpha = l.vis ? 0.96 : 0.16;
+    const anchorX = l.x > l.p.sx ? l.x : l.x + l.w;
+    const anchorY = l.y + l.h / 2;
+    if (Math.hypot(anchorX - l.p.sx, anchorY - l.p.sy) > 14) {
+      ctx.strokeStyle = "rgba(148,163,184,0.45)";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(l.p.sx, l.p.sy); ctx.lineTo(anchorX, anchorY); ctx.stroke();
+    }
+    ctx.fillStyle = "rgba(7,12,24,0.9)";
+    ctx.strokeStyle = l.vis ? l.p.node.color : "rgba(148,163,184,0.2)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect ? ctx.roundRect(l.x, l.y, l.w, l.h, 5) : ctx.rect(l.x, l.y, l.w, l.h);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#f1f5f9";
+    ctx.textBaseline = "middle";
+    ctx.fillText(l.text, l.x + padX, l.y + l.h / 2 + 0.5);
     ctx.globalAlpha = 1.0;
   });
 
