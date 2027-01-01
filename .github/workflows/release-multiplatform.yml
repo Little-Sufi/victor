@@ -94,7 +94,7 @@ jobs:
 
   build-macos:
     needs: test-and-web
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
