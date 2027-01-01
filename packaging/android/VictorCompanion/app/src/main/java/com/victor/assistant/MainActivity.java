@@ -52,13 +52,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Full-Screen Immersive Aurora Orb HUD + In-App VICTOR Voice Engine + Top-Middle Orb Controller.
  * Zero Google native voice search popups.
  */
-public class MainActivity extends Activity implements VictorVoiceEngine.Listener {
+public class MainActivity extends Activity implements VictorVoiceEngine.Listener, VictorLiveSession.Callback {
     private static final int REQ_PERMS = 1002;
     private static final int REQ_ROLE = 1003;
     private static final int REQ_MIC_AUTO_LISTEN = 1004;
 
     private VictorLocalWebServer webServer;
     private VictorVoiceEngine voiceEngine;
+    private VictorLiveSession liveSession;
     private WebView webView;
     private TextToSpeech tts;
     private LinearLayout quickBar;
@@ -92,6 +93,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         maybeAutoStartTopOrb();
 
         voiceEngine = new VictorVoiceEngine(this, this);
+        liveSession = new VictorLiveSession(this, this);
 
         tts = new TextToSpeech(this, st -> {
             if (st == TextToSpeech.SUCCESS) {
@@ -127,7 +129,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR v5.2.3");
+        badge.setText("VICTOR v5.3.0");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -249,7 +251,10 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     private void updateQuickButtons() {
         uiHandler.post(() -> {
             if (micBtn != null) {
-                if ("listening".equals(status)) {
+                boolean activeNow = "listening".equals(status)
+                        || (liveSession != null && liveSession.isActive())
+                        || (voiceEngine != null && voiceEngine.isListening());
+                if (activeNow) {
                     micBtn.setText("STOP");
                     micBtn.setBackgroundColor(Color.parseColor("#EF4444"));
                 } else {
@@ -279,12 +284,15 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     private void toggleHandsFreeMode() {
         handsFreeMode = !handsFreeMode;
+        if (liveSession != null) {
+            liveSession.setHandsFree(handsFreeMode);
+        }
         subtitle = handsFreeMode
-                ? "Hands-free continuous voice ON — VICTOR will keep listening after replying."
+                ? "Hands-free Live mode ON — speak & interrupt naturally."
                 : "Hands-free mode OFF — tap MIC when you want to speak.";
         updateQuickButtons();
         pushStateToHud();
-        if (handsFreeMode && !voiceEngine.isListening()) {
+        if (handsFreeMode && (liveSession == null || !liveSession.isActive()) && !voiceEngine.isListening()) {
             startVoiceCapture();
         }
     }
@@ -420,10 +428,84 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     }
 
     @Override
+    public void onAudioTurnResult(String heard, String cmd, String reply) {
+        if (heard != null && !heard.isEmpty() && handleLocalUiVoiceCommand(heard)) {
+            return;
+        }
+        status = "thinking";
+        subtitle = heard != null && !heard.isEmpty() ? ("🎤 " + heard) : "Executing command…";
+        pushStateToHud();
+        new Thread(() -> {
+            String spoken = reply == null ? "" : reply.trim();
+            if (cmd != null && !cmd.isEmpty()) {
+                String actionOut = VictorAssistantCore.executeNaturalCommand(this, cmd);
+                if (spoken.isEmpty()) {
+                    spoken = actionOut;
+                }
+            }
+            if (spoken.isEmpty() && heard != null && !heard.isEmpty()) {
+                spoken = VictorAssistantCore.executeNaturalCommand(this, heard);
+            }
+            final String finalSay = spoken;
+            status = "speaking";
+            subtitle = "VICTOR: " + finalSay;
+            pushStateToHud();
+            uiHandler.post(() -> speakVictorDsp(finalSay));
+        }, "victor-single-audio-cmd").start();
+    }
+
+    @Override
     public void onError(String message) {
         status = "idle";
         subtitle = message;
         inputLevel = 0f;
+        updateQuickButtons();
+        pushStateToHud();
+    }
+
+    // VictorLiveSession.Callback (real-time full-duplex WebSocket)
+    @Override
+    public void onLiveState(String newStatus, String newSubtitle) {
+        status = newStatus;
+        subtitle = newSubtitle;
+        updateQuickButtons();
+        pushStateToHud();
+    }
+
+    @Override
+    public void onLiveInputLevel(float level) {
+        inputLevel = level;
+        pushLevelsThrottled();
+    }
+
+    @Override
+    public void onLiveOutputLevel(float level) {
+        outputLevel = level;
+        pushLevelsThrottled();
+    }
+
+    @Override
+    public void onLiveToolAction(String command, String result) {
+        subtitle = "⚡ " + command + " → " + result;
+        pushStateToHud();
+    }
+
+    @Override
+    public void onLiveClosed(boolean fallbackRecommended, String reason) {
+        inputLevel = 0f;
+        outputLevel = 0f;
+        if (fallbackRecommended && !isFinishing() && !muted && voiceEngine != null && !voiceEngine.isListening()) {
+            status = "listening";
+            subtitle = "Switching to instant single-call voice mode…";
+            updateQuickButtons();
+            pushStateToHud();
+            uiHandler.post(() -> voiceEngine.startListening());
+            return;
+        }
+        status = "idle";
+        if (reason != null && !reason.isEmpty()) {
+            subtitle = reason;
+        }
         updateQuickButtons();
         pushStateToHud();
     }
@@ -717,11 +799,27 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         if (voiceEngine == null) {
             return;
         }
-        if (!voiceEngine.isListening() && !voiceEngine.hasAudioTranscriptionProvider()) {
-            subtitle = "Paste & test your Gemini API key to activate VICTOR's standalone voice listener.";
+        if (liveSession != null && liveSession.isActive()) {
+            liveSession.stop("Live session stopped.");
+            return;
+        }
+        if (voiceEngine.isListening()) {
+            voiceEngine.startListening(); // Second tap ends utterance cleanly.
+            return;
+        }
+        if (!voiceEngine.hasAudioTranscriptionProvider()) {
+            subtitle = "Paste & test your Gemini API key to activate VICTOR's live voice engine.";
             pushStateToHud();
             showApiKeyTestDialog();
             return;
+        }
+        if (liveSession != null && liveSession.hasGeminiKey() && !muted) {
+            stopAllSpeech();
+            boolean started = liveSession.start(VictorAudioDsp.resolvePreset(activeChar), handsFreeMode);
+            if (started) {
+                updateQuickButtons();
+                return;
+            }
         }
         voiceEngine.startListening();
     }
@@ -1220,6 +1318,9 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     @Override
     protected void onDestroy() {
+        if (liveSession != null) {
+            liveSession.stop("Activity closed.");
+        }
         if (voiceEngine != null) {
             voiceEngine.release();
         }
@@ -1288,6 +1389,9 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         @JavascriptInterface
         public void toggleMute() {
             muted = !muted;
+            if (liveSession != null) {
+                liveSession.setMuted(muted);
+            }
             if (muted) {
                 stopAllSpeech();
             }
@@ -1297,6 +1401,9 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
         @JavascriptInterface
         public void interrupt() {
+            if (liveSession != null) {
+                liveSession.stop("Stopped.");
+            }
             if (voiceEngine != null) {
                 voiceEngine.cancelListening();
             }

@@ -124,7 +124,11 @@ def test_top_middle_orb_lock_and_mobile_autopilot():
 def test_v52_api_test_permissions_and_multiwindow_fixes():
     main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
     for token in (
-        "VICTOR v5.2.3",
+        "VICTOR v5.3.0",
+        "VictorLiveSession",
+        "onAudioTurnResult",
+        "onLiveToolAction",
+        "onLiveClosed",
         "showApiKeyTestDialog",
         "Test Key",
         "testGeminiApiKey",
@@ -143,6 +147,23 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
     ):
         assert token in main, f"Missing {token} in MainActivity.java"
     assert "showAiProviderDialog" not in main
+
+    live = (JAVA_DIR / "VictorLiveSession.java").read_text(encoding="utf-8")
+    for token in (
+        "gemini-live-1",
+        "gemini-4-live",
+        "BidiGenerateContent",
+        "execute_mobile_command",
+        "AcousticEchoCanceler",
+        "NoiseSuppressor",
+        "StreamingProcessor",
+        "inputAudioTranscription",
+        "outputAudioTranscription",
+        "toolResponse",
+        "interrupted",
+        "setTcpNoDelay",
+    ):
+        assert token in live, f"Missing {token} in VictorLiveSession.java"
 
     core = (JAVA_DIR / "VictorAssistantCore.java").read_text(encoding="utf-8")
     for token in (
@@ -188,6 +209,10 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "extractErrorMessage",
         "buildGeminiCandidates",
         "normalizeQuietPcm16",
+        "executeAudioTurnSingleCall",
+        "singleCallGeminiAudio",
+        "firstSpeechByte",
+        "noiseFloor * 0.94f",
         "markGeminiModelOverloaded",
         "isRetryableModelStatus",
         "__ERR_RETRY__:",
@@ -204,7 +229,7 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
     ):
         assert token in voice, f"Missing {token} in VictorVoiceEngine.java"
     assert "gemini-2.0-flash" not in voice
-    assert "END_SILENCE_MS = 720L" in voice
+    assert "END_SILENCE_MS = 500L" in voice
 
     audit_py = (ROOT / "core" / "audit.py").read_text(encoding="utf-8")
     sec_py = (ROOT / "core" / "security_posture.py").read_text(encoding="utf-8")

@@ -128,7 +128,7 @@ jobs:
       - name: Check Android Gradle config alignment
         run: |
           grep -q 'applicationId = "com.victor.assistant"' packaging/android/VictorCompanion/app/build.gradle.kts
-          grep -q 'versionName = "5.2.3"' packaging/android/VictorCompanion/app/build.gradle.kts
+          grep -q 'versionName = "5.3.0"' packaging/android/VictorCompanion/app/build.gradle.kts
       - name: Build & sign APK when signing secret is present
         if: env.VICTOR_KEYSTORE_PASSWORD != ''
         env:

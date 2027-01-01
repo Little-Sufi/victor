@@ -39,10 +39,10 @@ public final class VictorVoiceEngine {
     public static final int SAMPLE_RATE = 16000;
     private static final int FRAME_SAMPLES = 320; // 20 ms
     private static final int FRAME_BYTES = FRAME_SAMPLES * 2;
-    private static final long MAX_UTTERANCE_MS = 15000L;
-    private static final long NO_SPEECH_TIMEOUT_MS = 7000L;
-    private static final long END_SILENCE_MS = 720L;
-    private static final int CALIBRATION_FRAMES = 8; // ~160 ms
+    private static final long MAX_UTTERANCE_MS = 10000L;
+    private static final long NO_SPEECH_TIMEOUT_MS = 6000L;
+    private static final long END_SILENCE_MS = 500L;
+    private static final int CALIBRATION_FRAMES = 6; // ~120 ms
 
     public interface Listener {
         void onStateChanged(String status, String subtitle);
@@ -52,6 +52,10 @@ public final class VictorVoiceEngine {
         void onOutputLevel(float level);
 
         void onTranscript(String transcript);
+
+        default void onAudioTurnResult(String heard, String cmd, String reply) {
+            onTranscript(heard);
+        }
 
         void onError(String message);
     }
@@ -161,10 +165,12 @@ public final class VictorVoiceEngine {
             return;
         }
 
-        ByteArrayOutputStream pcmBuffer = new ByteArrayOutputStream(SAMPLE_RATE * 2 * 6);
+        ByteArrayOutputStream pcmBuffer = new ByteArrayOutputStream(SAMPLE_RATE * 2 * 5);
         byte[] frame = new byte[FRAME_BYTES];
         boolean speechStarted = false;
         int speechFrames = 0;
+        int firstSpeechByte = -1;
+        int lastSpeechByte = -1;
         int calCount = 0;
         float noiseFloor = 0.012f;
         float peakLevel = 0f;
@@ -179,6 +185,7 @@ public final class VictorVoiceEngine {
                 if (read <= 0) {
                     continue;
                 }
+                int writeOffset = pcmBuffer.size();
                 pcmBuffer.write(frame, 0, read);
                 float level = VictorAudioDsp.computeRmsLevel(frame, read);
                 if (level > peakLevel) {
@@ -189,12 +196,12 @@ public final class VictorVoiceEngine {
                 }
 
                 long elapsed = System.currentTimeMillis() - startMs;
-                if (listener != null && elapsed - lastUiTickMs >= 450L) {
+                if (listener != null && elapsed - lastUiTickMs >= 400L) {
                     lastUiTickMs = elapsed;
                     String sec = String.format(Locale.US, "%.1fs", elapsed / 1000.0);
                     listener.onStateChanged("listening",
                             speechStarted
-                                    ? "VICTOR hearing you (" + sec + ")… tap STOP when done."
+                                    ? "VICTOR hearing you (" + sec + ")… auto-sends on pause."
                                     : "VICTOR listening (" + sec + ")… speak now · tap STOP to send.");
                 }
 
@@ -204,15 +211,21 @@ public final class VictorVoiceEngine {
                     continue;
                 }
 
-                float threshold = Math.max(0.032f, Math.min(0.28f, noiseFloor * 2.0f + 0.022f));
+                float threshold = Math.max(0.036f, Math.min(0.30f, noiseFloor * 2.1f + 0.024f));
                 if (level >= threshold) {
                     speechFrames++;
                     if (speechFrames >= 2) {
-                        speechStarted = true;
+                        if (!speechStarted) {
+                            speechStarted = true;
+                            firstSpeechByte = Math.max(0, writeOffset - FRAME_BYTES);
+                        }
+                        lastSpeechByte = pcmBuffer.size();
                         lastSpeechMs = elapsed;
                     }
                 } else {
                     speechFrames = 0;
+                    // Adapt slowly to steady ambient fan/traffic noise so VAD never sticks open.
+                    noiseFloor = noiseFloor * 0.94f + level * 0.06f;
                 }
 
                 if (speechStarted && (elapsed - lastSpeechMs) >= END_SILENCE_MS) {
@@ -247,11 +260,11 @@ public final class VictorVoiceEngine {
             return;
         }
 
-        byte[] pcmBytes = pcmBuffer.toByteArray();
-        // 0.35s minimum @ 16 kHz mono 16-bit = 11200 bytes.
-        if (pcmBytes.length < 11200) {
+        byte[] rawPcm = pcmBuffer.toByteArray();
+        // 0.30s minimum @ 16 kHz mono 16-bit = 9600 bytes.
+        if (rawPcm.length < 9600) {
             if (listener != null) {
-                listener.onStateChanged("idle", "Audio too short — hold/tap MIC and speak clearly.");
+                listener.onStateChanged("idle", "Audio too short — tap MIC and speak clearly.");
             }
             return;
         }
@@ -264,30 +277,57 @@ public final class VictorVoiceEngine {
             return;
         }
 
+        // Trim dead silence padding (keep 160 ms each side = 5120 bytes) to cut upload size 2x-4x.
+        byte[] pcmBytes = rawPcm;
+        if (firstSpeechByte >= 0 && lastSpeechByte > firstSpeechByte) {
+            int pad = 5120;
+            int from = Math.max(0, (firstSpeechByte - pad) & ~1);
+            int to = Math.min(rawPcm.length, (lastSpeechByte + pad) & ~1);
+            if (to - from >= 6400 && (to - from) < rawPcm.length) {
+                pcmBytes = new byte[to - from];
+                System.arraycopy(rawPcm, from, pcmBytes, 0, pcmBytes.length);
+            }
+        }
+
         if (listener != null) {
-            listener.onStateChanged("thinking", "VICTOR transcribing your voice…");
+            listener.onStateChanged("thinking", "VICTOR acting on your voice…");
         }
 
         byte[] normalizedPcm = VictorAudioDsp.normalizeQuietPcm16(pcmBytes);
         byte[] wav = VictorAudioDsp.wrapPcm16AsWav(normalizedPcm, SAMPLE_RATE, 1);
-        String transcript = transcribeAudioWav(wav);
+        String single = executeAudioTurnSingleCall(wav);
         if (cancelRequested.get()) {
             return;
         }
-        if (transcript == null || transcript.trim().isEmpty()) {
+        if (single != null && single.startsWith("__JSON__:")) {
+            try {
+                JSONObject obj = new JSONObject(single.substring(9));
+                String heard = obj.optString("heard", "").trim();
+                String cmd = obj.optString("cmd", "").trim();
+                String reply = obj.optString("reply", "").trim();
+                if (!heard.isEmpty() || !cmd.isEmpty() || !reply.isEmpty()) {
+                    if (listener != null) {
+                        listener.onAudioTurnResult(heard, cmd, reply);
+                    }
+                    return;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (single != null && single.startsWith("__ERR__:")) {
             if (listener != null) {
-                listener.onError("Could not hear words clearly — try speaking again or check API Key in SETUP.");
+                listener.onError(single.substring(8).trim());
             }
             return;
         }
-        if (transcript.startsWith("__ERR__:")) {
+        if (single != null && !single.trim().isEmpty()) {
             if (listener != null) {
-                listener.onError(transcript.substring(8).trim());
+                listener.onTranscript(single.trim());
             }
             return;
         }
         if (listener != null) {
-            listener.onTranscript(transcript.trim());
+            listener.onError("Could not hear words clearly — try speaking again or check API Key in SETUP.");
         }
     }
 
@@ -817,6 +857,106 @@ public final class VictorVoiceEngine {
             return outWav.exists() && outWav.length() > 44;
         } catch (Exception ignored) {
             return false;
+        }
+    }
+
+    private String executeAudioTurnSingleCall(byte[] wavBytes) {
+        SharedPreferences prefs = appContext.getSharedPreferences(VictorAssistantCore.PREFS_NAME, Context.MODE_PRIVATE);
+        String provider = prefs.getString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini").trim().toLowerCase(Locale.ROOT);
+        String apiKey = VictorAssistantCore.sanitizeApiKey(prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, ""));
+
+        if ("groq".equals(provider) && !apiKey.isEmpty()) {
+            return transcribeWhisper("https://api.groq.com/openai/v1/audio/transcriptions", apiKey, "whisper-large-v3-turbo", wavBytes);
+        }
+        if ("openai".equals(provider) && !apiKey.isEmpty()) {
+            return transcribeWhisper("https://api.openai.com/v1/audio/transcriptions", apiKey, "whisper-1", wavBytes);
+        }
+
+        String activeGeminiKey = getActiveGeminiKey();
+        if (activeGeminiKey.isEmpty()) {
+            return "__ERR__:No API key saved yet. Tap SETUP -> API Key & Test.";
+        }
+        java.util.List<String> candidates = VictorAssistantCore.buildGeminiCandidates(appContext, activeGeminiKey, false, true);
+        String lastErr = "__ERR__:All Gemini voice models are temporarily busy — try again in a moment.";
+        int tried = 0;
+        for (String m : candidates) {
+            if (cancelRequested.get()) {
+                return "";
+            }
+            if (tried >= 4) break;
+            tried++;
+            String res = singleCallGeminiAudio(activeGeminiKey, m, wavBytes);
+            if (res != null && !res.startsWith("__ERR_RETRY__:") && !res.startsWith("__ERR__:")) {
+                VictorAssistantCore.saveDiscoveredGeminiModel(appContext, m);
+                return res;
+            }
+            if (res != null && res.startsWith("__ERR_RETRY__:")) {
+                lastErr = "__ERR__:" + res.substring(14);
+                continue;
+            }
+            return res;
+        }
+        return lastErr;
+    }
+
+    private String singleCallGeminiAudio(String apiKey, String model, byte[] wavBytes) {
+        try {
+            String base = VictorAssistantCore.getGeminiBaseUrl(apiKey);
+            URL url = new URL(base + "/models/" + model + ":generateContent");
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("x-goog-api-key", apiKey);
+            conn.setConnectTimeout(5500);
+            conn.setReadTimeout(7500);
+            conn.setDoOutput(true);
+
+            String b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP);
+            String prompt = "You are VICTOR, an instant robotic AI assistant on Android. "
+                    + "Listen to the audio and respond with ONLY minified JSON (no markdown): "
+                    + "{\"heard\":\"exact words\",\"cmd\":\"short Android command or empty\",\"reply\":\"1 crisp sentence addressing Sir\"}. "
+                    + "Use cmd for ANY phone action (e.g. 'open YouTube and search lo-fi', 'turn on flashlight', 'volume up', 'battery status', 'wifi off', 'search ...', 'call ...'). "
+                    + "If no intelligible speech, return {\"heard\":\"\",\"cmd\":\"\",\"reply\":\"\"}.";
+            JSONObject textPart = new JSONObject().put("text", prompt);
+            JSONObject audioPart = new JSONObject().put("inlineData",
+                    new JSONObject().put("mimeType", "audio/wav").put("data", b64));
+            JSONObject body = new JSONObject().put("contents", new JSONArray().put(
+                    new JSONObject().put("parts", new JSONArray().put(textPart).put(audioPart))));
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) {
+                String msg = extractErrorMessage(resp);
+                if (code == 503 || code == 429) {
+                    VictorAssistantCore.markGeminiModelOverloaded(model);
+                }
+                if (VictorAssistantCore.isInvalidKeyError(code, msg)) {
+                    return "__ERR__:Invalid Gemini API key (" + code + "). Check SETUP -> API Key & Test.";
+                }
+                if (VictorAssistantCore.isRetryableModelStatus(code, msg)) {
+                    return "__ERR_RETRY__:Gemini voice busy (" + code + " on " + model + "): " + msg;
+                }
+                return "__ERR__:Gemini voice error (" + code + "): " + msg;
+            }
+            JSONArray candidates = new JSONObject(resp).optJSONArray("candidates");
+            if (candidates == null || candidates.length() == 0) {
+                return "";
+            }
+            String text = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                    .getJSONObject(0).optString("text", "").trim();
+            text = text.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
+            if (text.startsWith("{") && text.endsWith("}")) {
+                return "__JSON__:" + text;
+            }
+            return text;
+        } catch (java.net.UnknownHostException uhe) {
+            return "__ERR__:" + VictorAssistantCore.formatNetworkError(uhe);
+        } catch (Exception e) {
+            VictorAssistantCore.markGeminiModelOverloaded(model);
+            return "__ERR_RETRY__:Voice network blip (" + model + "): " + VictorAssistantCore.formatNetworkError(e);
         }
     }
 
