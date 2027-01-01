@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PKG_NAME="victor-assistant"
-VERSION="5.0.0"
+VERSION="${VICTOR_VERSION:-5.2.0}"
 ARCH="amd64"
 BUILD_ROOT="/tmp/${PKG_NAME}_${VERSION}_${ARCH}"
 OUT_DIR="$ROOT_DIR/dist/linux"
@@ -76,7 +76,7 @@ if command -v python3 >/dev/null 2>&1 && [ -f /opt/victor/requirements.txt ]; th
     fi
 fi
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
-echo "[VICTOR v5.0.0] Installed! Run 'victor' for GUI, 'victor --cli' for CLI, or 'victor --pair' for Mobile pairing code."
+echo "[VICTOR v${VERSION}] Installed! Run 'victor' for GUI, 'victor --cli' for CLI, or 'victor --pair' for Mobile pairing code."
 EOF
 chmod 755 "$BUILD_ROOT/DEBIAN/postinst"
 

@@ -8,10 +8,10 @@ block_cipher = None
 ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 
 hiddenimports = (
-    collect_submodules("core")
-    + collect_submodules("interface")
-    + collect_submodules("mcp")
-    + collect_submodules("google.genai")
+    collect_submodules("core", on_error="ignore")
+    + collect_submodules("interface", on_error="ignore")
+    + collect_submodules("mcp", filter=lambda name: not name.startswith("mcp.cli"), on_error="ignore")
+    + collect_submodules("google.genai", on_error="ignore")
     + [
         "PySide6.QtWebEngineWidgets",
         "PySide6.QtWebEngineCore",
@@ -50,7 +50,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter"],
+    excludes=["tkinter", "mcp.cli"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

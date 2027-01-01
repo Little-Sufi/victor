@@ -26,8 +26,8 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
   <key>CFBundleName</key><string>VICTOR</string>
   <key>CFBundleDisplayName</key><string>VICTOR AI</string>
   <key>CFBundleIdentifier</key><string>com.victor.assistant</string>
-  <key>CFBundleVersion</key><string>5.0.0</string>
-  <key>CFBundleShortVersionString</key><string>5.0.0</string>
+  <key>CFBundleVersion</key><string>5.2.0</string>
+  <key>CFBundleShortVersionString</key><string>5.2.0</string>
   <key>CFBundleExecutable</key><string>victor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
@@ -53,4 +53,5 @@ exec "$PY_EXEC" "$APP_ROOT/main.py" "$@"
 EOF
 chmod +x "$MACOS_DIR/victor"
 
-echo "[OK] macOS app bundle staged at $APP_DIR"
+(cd "$OUT_DIR" && rm -f VICTOR-macos.zip && zip -rq VICTOR-macos.zip VICTOR.app)
+echo "[OK] macOS app bundle staged at $APP_DIR and zipped at $OUT_DIR/VICTOR-macos.zip"
