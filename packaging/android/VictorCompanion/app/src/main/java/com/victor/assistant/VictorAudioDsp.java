@@ -245,4 +245,84 @@ public final class VictorAudioDsp {
         }
         return out;
     }
+
+    /**
+     * Click-free streaming DSP processor preserving delay/filter state across
+     * chunk boundaries — exact Java parity with PC core/live/audio_pipeline.py StatefulAudioDSP.
+     */
+    public static final class StreamingProcessor {
+        private final String eff;
+        private final boolean isMetallic;
+        private final boolean isDeepBass;
+        private final boolean isRadio;
+        private final float[] delayBuf;
+        private int delayIdx = 0;
+        private float lp = 0f;
+        private byte carry = 0;
+        private boolean hasCarry = false;
+
+        public StreamingProcessor(int sampleRate, String effect) {
+            this.eff = effect == null ? "none" : effect.trim().toLowerCase(Locale.ROOT);
+            this.isMetallic = eff.equals("metallic_bass") || eff.equals("optimus")
+                    || eff.equals("megatron") || eff.equals("metallic") || eff.equals("robot");
+            this.isDeepBass = eff.equals("deep_bass") || eff.equals("bass");
+            this.isRadio = eff.equals("radio") || eff.equals("cybernetic");
+            int delayLen = Math.max(16, Math.round(Math.max(8000, sampleRate) * 0.0035f));
+            this.delayBuf = new float[delayLen];
+        }
+
+        public byte[] process(byte[] raw, int length) {
+            if (raw == null || length <= 0) {
+                return new byte[0];
+            }
+            byte[] aligned;
+            if (hasCarry) {
+                aligned = new byte[length + 1];
+                aligned[0] = carry;
+                System.arraycopy(raw, 0, aligned, 1, length);
+                hasCarry = false;
+            } else {
+                aligned = new byte[length];
+                System.arraycopy(raw, 0, aligned, 0, length);
+            }
+            int usable = aligned.length & ~1;
+            if (usable < aligned.length) {
+                carry = aligned[usable];
+                hasCarry = true;
+            }
+            if (usable <= 0 || eff.equals("none") || eff.isEmpty()
+                    || (!isMetallic && !isDeepBass && !isRadio)) {
+                if (usable == aligned.length) {
+                    return aligned;
+                }
+                byte[] trimmed = new byte[usable];
+                System.arraycopy(aligned, 0, trimmed, 0, usable);
+                return trimmed;
+            }
+            int samples = usable / 2;
+            byte[] out = new byte[usable];
+            int delayLen = delayBuf.length;
+            for (int i = 0; i < samples; i++) {
+                int bi = i * 2;
+                float x = (short) ((aligned[bi] & 0xFF) | (aligned[bi + 1] << 8));
+                float y = x;
+                if (isMetallic) {
+                    float delayed = delayBuf[delayIdx];
+                    delayBuf[delayIdx] = x;
+                    delayIdx = (delayIdx + 1) % delayLen;
+                    lp += 0.125f * (x - lp);
+                    y = x * 0.60f + delayed * 0.45f + lp * 0.65f;
+                } else if (isDeepBass) {
+                    lp += 0.095f * (x - lp);
+                    y = x * 0.75f + lp * 0.90f;
+                } else if (isRadio) {
+                    y = Math.max(-22000f, Math.min(22000f, x * 1.40f));
+                }
+                int clamped = Math.max(-32768, Math.min(32767, Math.round(y)));
+                out[bi] = (byte) (clamped & 0xFF);
+                out[bi + 1] = (byte) ((clamped >> 8) & 0xFF);
+            }
+            return out;
+        }
+    }
 }

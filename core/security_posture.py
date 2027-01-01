@@ -30,6 +30,7 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("GitHub PAT", re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}")),
     ("AWS Access Key", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("Google API Key", re.compile(r"AIza[0-9A-Za-z\-_]{35}")),
+    ("Google Auth API Key", re.compile(r"AQ\.[0-9A-Za-z\-_]{30,}")),
     ("Private Key Header", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
 ]
 

@@ -41,7 +41,7 @@ public final class VictorVoiceEngine {
     private static final int FRAME_BYTES = FRAME_SAMPLES * 2;
     private static final long MAX_UTTERANCE_MS = 15000L;
     private static final long NO_SPEECH_TIMEOUT_MS = 7000L;
-    private static final long END_SILENCE_MS = 1100L;
+    private static final long END_SILENCE_MS = 720L;
     private static final int CALIBRATION_FRAMES = 8; // ~160 ms
 
     public interface Listener {
@@ -429,6 +429,193 @@ public final class VictorVoiceEngine {
     }
 
     /**
+     * Streams VICTOR neural speech (Charon / Fenrir) in real time via Gemini's v1beta
+     * Interactions SSE stream (audio/l16, 24 kHz mono) directly through the click-free
+     * stateful VictorAudioDsp.StreamingProcessor into AudioTrack (~827 ms time-to-first-audio).
+     * Returns false only if streaming cannot start before the first audio chunk arrives, so
+     * callers can smoothly fall back to unary WAV TTS or local on-device TTS.
+     */
+    public boolean streamGeminiSpeech(String text, VictorAudioDsp.VoicePreset preset, Runnable onComplete) {
+        String apiKey = getActiveGeminiKey();
+        if (apiKey.isEmpty() || text == null || text.trim().isEmpty()) {
+            return false;
+        }
+        stopPlayback();
+        playbackCancelled.set(false);
+        String spoken = text.trim();
+        if (spoken.length() > 650) {
+            spoken = spoken.substring(0, 650);
+        }
+        String voice = (preset != null && preset.providerVoice != null) ? preset.providerVoice : "Charon";
+        String style = (preset != null && preset.styleDirection != null) ? preset.styleDirection : "";
+        String dspEffect = (preset != null && preset.dspEffect != null) ? preset.dspEffect : "metallic_bass";
+
+        String[] models = new String[]{"gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"};
+        for (String model : models) {
+            if (playbackCancelled.get()) {
+                return true;
+            }
+            if (VictorAssistantCore.isModelTemporarilyOverloaded(model)) {
+                continue;
+            }
+            if (tryInteractionsStreamTts(apiKey, model, spoken, voice, style, dspEffect, onComplete)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean tryInteractionsStreamTts(
+            String apiKey,
+            String model,
+            String text,
+            String voice,
+            String style,
+            String dspEffect,
+            Runnable onComplete) {
+        HttpURLConnection conn = null;
+        AudioTrack track = null;
+        boolean playedAnyAudio = false;
+        try {
+            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/interactions");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept", "text/event-stream");
+            conn.setRequestProperty("x-goog-api-key", apiKey);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(12000);
+            conn.setDoOutput(true);
+
+            JSONObject textBlock = new JSONObject()
+                    .put("type", "text")
+                    .put("text", text);
+            if (!style.isEmpty()) {
+                textBlock.put("annotations", new JSONArray().put(
+                        new JSONObject()
+                                .put("type", "speech_metadata")
+                                .put("style", style)));
+            }
+            JSONObject body = new JSONObject()
+                    .put("model", model)
+                    .put("input", new JSONArray().put(
+                            new JSONObject()
+                                    .put("type", "user_input")
+                                    .put("content", new JSONArray().put(textBlock))))
+                    .put("response_format", new JSONObject()
+                            .put("type", "audio")
+                            .put("mime_type", "audio/l16")
+                            .put("sample_rate", 24000))
+                    .put("generation_config", new JSONObject()
+                            .put("speech_config", new JSONArray().put(
+                                    new JSONObject().put("voice", voice))))
+                    .put("stream", true);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                if (code == 503 || code == 429) {
+                    VictorAssistantCore.markGeminiModelOverloaded(model);
+                }
+                return false;
+            }
+
+            final int sampleRate = 24000;
+            int minBuf = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            track = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build())
+                    .setBufferSizeInBytes(Math.max(minBuf * 2, 8192))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build();
+            activeTrack = track;
+            VictorAudioDsp.StreamingProcessor dsp = new VictorAudioDsp.StreamingProcessor(sampleRate, dspEffect);
+
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null && !playbackCancelled.get()) {
+                    String trimmed = line.trim();
+                    if (!trimmed.startsWith("data:")) {
+                        continue;
+                    }
+                    String data = trimmed.substring(5).trim();
+                    if (data.isEmpty() || "[DONE]".equals(data)) {
+                        break;
+                    }
+                    JSONObject ev;
+                    try {
+                        ev = new JSONObject(data);
+                    } catch (Exception ignored) {
+                        continue;
+                    }
+                    if (!"step.delta".equals(ev.optString("event_type"))) {
+                        continue;
+                    }
+                    JSONObject delta = ev.optJSONObject("delta");
+                    if (delta == null || !"audio".equals(delta.optString("type"))) {
+                        continue;
+                    }
+                    String b64 = delta.optString("data", "");
+                    if (b64.isEmpty()) {
+                        continue;
+                    }
+                    byte[] pcm = Base64.decode(b64, Base64.DEFAULT);
+                    if (pcm == null || pcm.length < 2) {
+                        continue;
+                    }
+                    byte[] processed = dsp.process(pcm, pcm.length);
+                    if (processed.length < 2) {
+                        continue;
+                    }
+                    if (!playedAnyAudio) {
+                        playedAnyAudio = true;
+                        track.play();
+                    }
+                    if (listener != null) {
+                        listener.onOutputLevel(VictorAudioDsp.computeRmsLevel(processed, processed.length));
+                    }
+                    track.write(processed, 0, processed.length);
+                }
+            }
+            return playedAnyAudio;
+        } catch (Exception ignored) {
+            return playedAnyAudio;
+        } finally {
+            if (activeTrack == track) {
+                activeTrack = null;
+            }
+            if (track != null) {
+                try {
+                    track.stop();
+                } catch (Exception ignored) {
+                }
+                try {
+                    track.release();
+                } catch (Exception ignored) {
+                }
+            }
+            if (conn != null) {
+                conn.disconnect();
+            }
+            if (listener != null) {
+                listener.onOutputLevel(0f);
+            }
+            if (playedAnyAudio && onComplete != null && !playbackCancelled.get()) {
+                onComplete.run();
+            }
+        }
+    }
+
+    /**
      * Synthesizes VICTOR speech using Gemini's neural voices (Charon / Fenrir) matching
      * PC core/voice_profiles.py tone directions, writing a playable 24 kHz mono WAV file.
      * Falls back cleanly across gemini-3.8-flash-lite-tts, gemini-3.8-flash-tts, and
@@ -475,8 +662,8 @@ public final class VictorVoiceEngine {
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("x-goog-api-key", apiKey);
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(16000);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(12000);
             conn.setDoOutput(true);
 
             JSONObject textBlock = new JSONObject()
@@ -558,8 +745,8 @@ public final class VictorVoiceEngine {
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("x-goog-api-key", apiKey);
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(16000);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(12000);
             conn.setDoOutput(true);
 
             JSONObject part = new JSONObject().put("text", text);
@@ -675,13 +862,14 @@ public final class VictorVoiceEngine {
 
     private String transcribeGemini(String apiKey, String model, byte[] wavBytes) {
         try {
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent");
+            String base = VictorAssistantCore.getGeminiBaseUrl(apiKey);
+            URL url = new URL(base + "/models/" + model + ":generateContent");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("x-goog-api-key", apiKey);
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(22000);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(8500);
             conn.setDoOutput(true);
 
             String b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP);
@@ -721,6 +909,7 @@ public final class VictorVoiceEngine {
         } catch (java.net.UnknownHostException uhe) {
             return "__ERR__:" + VictorAssistantCore.formatNetworkError(uhe);
         } catch (Exception e) {
+            VictorAssistantCore.markGeminiModelOverloaded(model);
             return "__ERR_RETRY__:Voice network blip (" + model + "): " + VictorAssistantCore.formatNetworkError(e);
         }
     }

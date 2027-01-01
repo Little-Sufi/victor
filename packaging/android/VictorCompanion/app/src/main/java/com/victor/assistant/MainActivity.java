@@ -127,7 +127,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR v5.2.2");
+        badge.setText("VICTOR v5.2.3");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -448,6 +448,12 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
         if (voiceEngine != null && voiceEngine.hasGeminiKey()) {
             new Thread(() -> {
+                if (voiceEngine.streamGeminiSpeech(spokenText, preset, this::handleTtsFallbackFinish)) {
+                    return;
+                }
+                if (muted || utteranceSeq.get() != seqSnap) {
+                    return;
+                }
                 boolean ok = voiceEngine.synthesizeGeminiSpeech(spokenText, preset, wavFile);
                 if (muted || utteranceSeq.get() != seqSnap) {
                     if (wavFile.exists()) {
@@ -965,14 +971,21 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         }
 
         TextView lbl = new TextView(this);
-        lbl.setText("Gemini API Key (powers chat & standalone voice):");
-        lbl.setPadding(0, 0, 0, 10);
+        lbl.setText("Gemini API Key (instant voice & chat):");
+        lbl.setPadding(0, 0, 0, 6);
         layout.addView(lbl);
+
+        TextView demo = new TextView(this);
+        demo.setText("Demo formats accepted:\n• AQ.ExampleKey_0123abcdEFGH-sample00000000 (AI Studio)\n• AIzaSyExampleKey1234567890abcdefghijkl (Classic)");
+        demo.setTextSize(11f);
+        demo.setTextColor(Color.parseColor("#94A3B8"));
+        demo.setPadding(0, 0, 0, 10);
+        layout.addView(demo);
 
         EditText keyInp = new EditText(this);
         keyInp.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         keyInp.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
-        keyInp.setHint("Paste AIza... API key");
+        keyInp.setHint("Paste AQ.Example... or AIzaSyExample... key");
         keyInp.setSingleLine(true);
         keyInp.setText(existingKey);
         layout.addView(keyInp);

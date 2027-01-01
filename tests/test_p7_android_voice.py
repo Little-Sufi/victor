@@ -124,15 +124,18 @@ def test_top_middle_orb_lock_and_mobile_autopilot():
 def test_v52_api_test_permissions_and_multiwindow_fixes():
     main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
     for token in (
-        "VICTOR v5.2.2",
+        "VICTOR v5.2.3",
         "showApiKeyTestDialog",
         "Test Key",
         "testGeminiApiKey",
         "PasswordTransformationMethod",
+        "streamGeminiSpeech",
         "synthesizeGeminiSpeech",
         "speakLocalTtsFallback",
         "sanitizeApiKey",
         "resetGeminiModelCache",
+        "AQ.Example",
+        "AIzaSyExample",
         "openAppInfoRestrictedSettings",
         "openNotificationListenerSettings",
         "runAutomationSelfTest",
@@ -147,9 +150,13 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "testGeminiApiKey",
         "discoverGeminiModels",
         "buildGeminiCandidates",
-        "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-3.8-flash",
         "gemini-helium",
+        "EXPRESS_BASE",
+        "getGeminiBaseUrl",
         "KEY_DISCOVERED_GEMINI_MODEL",
         "sanitizeApiKey",
         "markGeminiModelOverloaded",
@@ -164,6 +171,7 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
     for token in (
         "styleDirection",
         "normalizeQuietPcm16",
+        "StreamingProcessor",
         "alpha-leader delivery",
         "cold metallic baritone",
         "clipped tactical phrasing",
@@ -184,6 +192,9 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "isRetryableModelStatus",
         "__ERR_RETRY__:",
         "x-goog-api-key",
+        "streamGeminiSpeech",
+        "StreamingProcessor",
+        "audio/l16",
         "synthesizeGeminiSpeech",
         "/v1beta/interactions",
         "gemini-3.8-flash-lite-tts",
@@ -193,6 +204,11 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
     ):
         assert token in voice, f"Missing {token} in VictorVoiceEngine.java"
     assert "gemini-2.0-flash" not in voice
+    assert "END_SILENCE_MS = 720L" in voice
+
+    audit_py = (ROOT / "core" / "audit.py").read_text(encoding="utf-8")
+    sec_py = (ROOT / "core" / "security_posture.py").read_text(encoding="utf-8")
+    assert "AQ\\." in audit_py and "AQ\\." in sec_py
 
 
 

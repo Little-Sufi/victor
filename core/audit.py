@@ -21,6 +21,7 @@ _SECRET_PATTERNS = (
     (re.compile(r"(authorization\s*:\s*bearer\s+)[^\s]+", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"\b((?:sk|rk)[-_](?:live|test|proj)?[-_]?[A-Za-z0-9_-]{8,})"), "[REDACTED]"),
     (re.compile(r"\b(AIza[A-Za-z0-9_-]{20,})"), "[REDACTED]"),
+    (re.compile(r"\b(AQ\.[A-Za-z0-9_-]{20,})"), "[REDACTED]"),
     (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,})"), "[REDACTED]"),
     (re.compile(r"\b(github_pat_[A-Za-z0-9_]{20,})"), "[REDACTED]"),
     (re.compile(r"\b(AKIA[0-9A-Z]{16})"), "[REDACTED]"),

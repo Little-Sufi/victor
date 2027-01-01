@@ -26,8 +26,8 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
   <key>CFBundleName</key><string>VICTOR</string>
   <key>CFBundleDisplayName</key><string>VICTOR AI</string>
   <key>CFBundleIdentifier</key><string>com.victor.assistant</string>
-  <key>CFBundleVersion</key><string>5.2.2</string>
-  <key>CFBundleShortVersionString</key><string>5.2.2</string>
+  <key>CFBundleVersion</key><string>5.2.3</string>
+  <key>CFBundleShortVersionString</key><string>5.2.3</string>
   <key>CFBundleExecutable</key><string>victor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
