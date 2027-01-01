@@ -10,6 +10,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -17,10 +18,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -30,36 +33,48 @@ import android.webkit.WebViewClient;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
 import android.widget.TextView;
 
 import org.json.JSONObject;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Full-Screen WebGL Neural Orb HUD Activity + Android System Assistant Bridge.
+ * Full-Screen WebView Aurora Orb HUD Activity + Dedicated In-App VICTOR Voice Engine.
+ * Never invokes Google's native voice search popup dialog.
  */
-public class MainActivity extends Activity {
-    private static final int REQ_VOICE = 1001;
+public class MainActivity extends Activity implements VictorVoiceEngine.Listener {
     private static final int REQ_PERMS = 1002;
     private static final int REQ_ROLE = 1003;
+    private static final int REQ_MIC_AUTO_LISTEN = 1004;
 
     private VictorLocalWebServer webServer;
+    private VictorVoiceEngine voiceEngine;
     private WebView webView;
     private TextToSpeech tts;
+    private Button micBtn;
+    private Button hfBtn;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final AtomicInteger utteranceSeq = new AtomicInteger(0);
 
     private volatile boolean muted = false;
+    private volatile boolean handsFreeMode = false;
     private volatile String status = "idle";
-    private volatile String subtitle = "VICTOR Android Online — Ready when you are.";
+    private volatile String subtitle = "VICTOR Android Online — tap MIC for in-app voice.";
     private volatile String activeVoice = "Charon";
     private volatile String activeChar = "optimus_prime";
-    private volatile String windowMode = "maximized";
+    private volatile String windowMode = "compact";
+    private volatile String autonomyMode = "autopilot";
+    private volatile boolean alwaysOnTop = true;
     private volatile boolean overlayRunning = false;
+    private volatile float inputLevel = 0f;
+    private volatile float outputLevel = 0f;
+    private long lastLevelPushMs = 0L;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -70,47 +85,57 @@ public class MainActivity extends Activity {
         webServer.start();
         startForegroundService(new Intent(this, VictorMcpForegroundService.class));
 
+        voiceEngine = new VictorVoiceEngine(this, this);
+
         tts = new TextToSpeech(this, st -> {
             if (st == TextToSpeech.SUCCESS) {
                 tts.setLanguage(Locale.US);
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String utteranceId) {
+                    }
+
+                    @Override
+                    public void onDone(String utteranceId) {
+                        handleSynthesizedUtterance(utteranceId);
+                    }
+
+                    @Override
+                    public void onError(String utteranceId) {
+                        handleTtsFallbackFinish();
+                    }
+                });
                 applyVoicePersonaTts(activeChar);
             }
         });
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#070B12"));
 
-        webView = new WebView(this);
-        WebSettings ws = webView.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setAllowFileAccess(true);
-        ws.setMediaPlaybackRequiresUserGesture(false);
-        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-
-        webView.setBackgroundColor(Color.TRANSPARENT);
-        webView.setWebViewClient(new WebViewClient());
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public void onPermissionRequest(PermissionRequest request) {
-                request.grant(request.getResources());
-            }
-        });
-        webView.addJavascriptInterface(new AndroidBridge(), "VictorAndroid");
-        webView.loadUrl("http://127.0.0.1:" + VictorLocalWebServer.PORT + "/index.html");
-        root.addView(webView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-        // Compact floating action pill bar at TOP-END so bottom command dock stays 100% clear
+        // Compact native quick bar stacked ABOVE WebView so nothing overlaps HUD buttons.
         LinearLayout quickBar = new LinearLayout(this);
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
-        quickBar.setGravity(Gravity.CENTER_VERTICAL);
-        quickBar.setPadding(8, 6, 8, 6);
-        quickBar.setBackgroundColor(Color.parseColor("#B804121C"));
+        quickBar.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        quickBar.setPadding(16, 10, 16, 10);
+        quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
-        Button micBtn = makeQuickBtn("MIC", "#10B981");
+        TextView badge = new TextView(this);
+        badge.setText("VICTOR VOICE");
+        badge.setTextSize(11f);
+        badge.setTextColor(Color.parseColor("#7DD3FC"));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        badge.setLayoutParams(badgeLp);
+        quickBar.addView(badge);
+
+        micBtn = makeQuickBtn("MIC", "#10B981");
         micBtn.setOnClickListener(v -> startVoiceCapture());
         quickBar.addView(micBtn);
+
+        hfBtn = makeQuickBtn("HF OFF", "#334155");
+        hfBtn.setOnClickListener(v -> toggleHandsFreeMode());
+        quickBar.addView(hfBtn);
 
         Button orbBtn = makeQuickBtn("ORB", "#0891B2");
         orbBtn.setOnClickListener(v -> toggleFloatingOrb());
@@ -120,11 +145,29 @@ public class MainActivity extends Activity {
         setupBtn.setOnClickListener(v -> showAndroidControlSheet());
         quickBar.addView(setupBtn);
 
-        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        barLp.gravity = Gravity.TOP | Gravity.END;
-        barLp.setMargins(12, 12, 12, 12);
-        root.addView(quickBar, barLp);
+        root.addView(quickBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        webView = new WebView(this);
+        WebSettings ws = webView.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setAllowFileAccess(true);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+
+        webView.setBackgroundColor(Color.parseColor("#070B12"));
+        webView.setWebViewClient(new WebViewClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                request.grant(request.getResources());
+            }
+        });
+        webView.addJavascriptInterface(new AndroidBridge(), "VictorAndroid");
+        webView.loadUrl("http://127.0.0.1:" + VictorLocalWebServer.PORT + "/index.html");
+        root.addView(webView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
         handleLaunchIntent(getIntent());
@@ -135,14 +178,50 @@ public class MainActivity extends Activity {
     private Button makeQuickBtn(String label, String hexBg) {
         Button b = new Button(this);
         b.setText(label);
-        b.setTextSize(11f);
+        b.setTextSize(10.5f);
+        b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setBackgroundColor(Color.parseColor(hexBg));
+        b.setPadding(18, 6, 18, 6);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMarginEnd(10);
+        lp.setMarginStart(8);
         b.setLayoutParams(lp);
         return b;
+    }
+
+    private void updateQuickButtons() {
+        uiHandler.post(() -> {
+            if (micBtn != null) {
+                if ("listening".equals(status)) {
+                    micBtn.setText("STOP");
+                    micBtn.setBackgroundColor(Color.parseColor("#EF4444"));
+                } else {
+                    micBtn.setText("MIC");
+                    micBtn.setBackgroundColor(Color.parseColor("#10B981"));
+                }
+            }
+            if (hfBtn != null) {
+                hfBtn.setText(handsFreeMode ? "HF ON" : "HF OFF");
+                hfBtn.setBackgroundColor(Color.parseColor(handsFreeMode ? "#0EA5E9" : "#334155"));
+            }
+        });
+    }
+
+    private void toggleHandsFreeMode() {
+        handsFreeMode = !handsFreeMode;
+        subtitle = handsFreeMode
+                ? "Hands-free continuous voice ON — VICTOR will keep listening after replying."
+                : "Hands-free mode OFF — tap MIC when you want to speak.";
+        updateQuickButtons();
+        pushStateToHud();
+        if (handsFreeMode && !voiceEngine.isListening()) {
+            startVoiceCapture();
+        }
     }
 
     private void scheduleTelemetryPush() {
@@ -161,16 +240,24 @@ public class MainActivity extends Activity {
             JSONObject tel = VictorAssistantCore.getTelemetry(this);
             SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
             String aiProv = prefs.getString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini").toLowerCase(Locale.ROOT);
+            String aiKey = prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, "").trim();
+            String gemKey = prefs.getString(VictorAssistantCore.KEY_GEMINI_API_KEY, "").trim();
+            boolean geminiSet = !gemKey.isEmpty() || ("gemini".equals(aiProv) && !aiKey.isEmpty());
+
             state.put("provider", VictorPcLinkClient.isPaired(this) ? ("pc+" + aiProv) : aiProv);
             state.put("status", status);
             state.put("subtitle", subtitle);
             state.put("muted", muted);
             state.put("hibernating", false);
+            state.put("always_on_top", alwaysOnTop);
             state.put("link", VictorPcLinkClient.isPaired(this) ? "ONLINE · PC PAIRED" : "ONLINE");
             state.put("window_mode", windowMode);
             state.put("active_character", activeChar);
             state.put("voice", activeVoice);
             state.put("spoken_language", "en");
+            state.put("input_level", inputLevel);
+            state.put("output_level", outputLevel);
+            state.put("hands_free", handsFreeMode);
             state.put("cpu_percent", tel.optInt("cpu_percent", 0));
             state.put("ram_percent", tel.optInt("ram_percent", 0));
             state.put("ram_used", tel.optString("ram_used", "2.0 GB"));
@@ -180,6 +267,15 @@ public class MainActivity extends Activity {
             state.put("battery", tel.optInt("battery_percent", 100) + "%");
             state.put("load_avg", "Android " + tel.optString("android_version", "14"));
             state.put("mcp_tools", 32);
+            state.put("mcp_active", 3);
+            state.put("mcp_total", 3);
+            state.put("skills_count", 6);
+            state.put("api_keys", new JSONObject().put("gemini", geminiSet));
+            state.put("arbiter", new JSONObject()
+                    .put("paused", false)
+                    .put("action_speed", "fast")
+                    .put("focus_mode", "automatic"));
+            state.put("autopilot", new JSONObject().put("mode", autonomyMode));
         } catch (Exception ignored) {
         }
         return state.toString();
@@ -197,8 +293,56 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void speakRobotic(String text) {
+    private void pushLevelsThrottled() {
+        long now = System.currentTimeMillis();
+        if (now - lastLevelPushMs < 75L) {
+            return;
+        }
+        lastLevelPushMs = now;
+        pushStateToHud();
+    }
+
+    // VictorVoiceEngine.Listener callbacks
+    @Override
+    public void onStateChanged(String newStatus, String newSubtitle) {
+        status = newStatus;
+        subtitle = newSubtitle;
+        updateQuickButtons();
+        pushStateToHud();
+    }
+
+    @Override
+    public void onInputLevel(float level) {
+        inputLevel = level;
+        pushLevelsThrottled();
+    }
+
+    @Override
+    public void onOutputLevel(float level) {
+        outputLevel = level;
+        pushLevelsThrottled();
+    }
+
+    @Override
+    public void onTranscript(String transcript) {
+        status = "thinking";
+        subtitle = "🎤 You: " + transcript;
+        pushStateToHud();
+        runAssistantCommand(transcript);
+    }
+
+    @Override
+    public void onError(String message) {
+        status = "idle";
+        subtitle = message;
+        inputLevel = 0f;
+        updateQuickButtons();
+        pushStateToHud();
+    }
+
+    private void speakVictorDsp(String text) {
         if (tts == null || muted || text == null || text.trim().isEmpty()) {
+            handleTtsFallbackFinish();
             return;
         }
         String clean = text
@@ -206,20 +350,130 @@ public class MainActivity extends Activity {
                 .replaceAll("[#*`_>~]", " ")
                 .replaceAll("\\s+", " ")
                 .trim();
-        if (clean.length() > 900) {
-            clean = clean.substring(0, 900);
+        if (clean.length() > 750) {
+            clean = clean.substring(0, 750);
         }
-        String[] chunks = clean.split("(?<=[.!?])\\s+");
-        for (int i = 0; i < chunks.length; i++) {
-            String part = chunks[i].trim();
-            if (!part.isEmpty()) {
-                tts.speak(part, i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, "victor_reply_" + i);
+
+        VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(activeChar);
+        String uttId = "victor_dsp_" + utteranceSeq.incrementAndGet();
+        File wavFile = new File(getCacheDir(), uttId + ".wav");
+        int res = tts.synthesizeToFile(clean, null, wavFile, uttId);
+        if (res != TextToSpeech.SUCCESS) {
+            // Fallback to direct in-app TextToSpeech stream without Google search UI.
+            tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "victor_direct_" + uttId);
+            uiHandler.postDelayed(this::handleTtsFallbackFinish, Math.max(1800, clean.length() * 55L));
+        }
+    }
+
+    private void handleSynthesizedUtterance(String utteranceId) {
+        if (utteranceId == null || !utteranceId.startsWith("victor_dsp_")) {
+            return;
+        }
+        if (muted) {
+            handleTtsFallbackFinish();
+            return;
+        }
+        File wavFile = new File(getCacheDir(), utteranceId + ".wav");
+        if (!wavFile.exists() || wavFile.length() < 44) {
+            handleTtsFallbackFinish();
+            return;
+        }
+        VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(activeChar);
+        voiceEngine.playWavWithDsp(wavFile, preset.dspEffect, this::handleTtsFallbackFinish);
+    }
+
+    private void handleTtsFallbackFinish() {
+        outputLevel = 0f;
+        if (!voiceEngine.isListening()) {
+            status = "idle";
+            updateQuickButtons();
+            pushStateToHud();
+            if (handsFreeMode && !muted && !isFinishing()) {
+                uiHandler.postDelayed(() -> {
+                    if (handsFreeMode && !voiceEngine.isListening() && !isFinishing()) {
+                        startVoiceCapture();
+                    }
+                }, 420);
             }
         }
     }
 
+    private boolean handleLocalUiVoiceCommand(String raw) {
+        String lower = VictorAssistantCore.normalizeVoiceInput(raw).toLowerCase(Locale.ROOT);
+        if (lower.equals("hands free on") || lower.equals("enable hands free") || lower.equals("continuous listening")) {
+            if (!handsFreeMode) {
+                handsFreeMode = true;
+                updateQuickButtons();
+            }
+            announceLocal("Hands-free continuous listening enabled.");
+            return true;
+        }
+        if (lower.equals("hands free off") || lower.equals("disable hands free") || lower.equals("stop listening")) {
+            handsFreeMode = false;
+            voiceEngine.cancelListening();
+            updateQuickButtons();
+            announceLocal("Hands-free mode disabled.");
+            return true;
+        }
+        if (lower.equals("mute victor") || lower.equals("quiet victor")) {
+            muted = true;
+            stopAllSpeech();
+            announceLocal("VICTOR voice muted.");
+            return true;
+        }
+        if (lower.equals("unmute victor") || lower.equals("speak again")) {
+            muted = false;
+            announceLocal("VICTOR voice active.");
+            return true;
+        }
+        if (lower.contains("floating orb") && (lower.contains("show") || lower.contains("on") || lower.contains("enable"))) {
+            uiHandler.post(() -> {
+                if (!overlayRunning) toggleFloatingOrb();
+            });
+            return true;
+        }
+        if (lower.contains("floating orb") && (lower.contains("hide") || lower.contains("off") || lower.contains("close"))) {
+            uiHandler.post(() -> {
+                if (overlayRunning) toggleFloatingOrb();
+            });
+            return true;
+        }
+        if (lower.equals("open big orb") || lower.equals("big orb")) {
+            windowMode = "orb_window";
+            pushStateToHud();
+            announceLocal("Switched to Big Orb Studio.");
+            return true;
+        }
+        if (lower.equals("open dashboard") || lower.equals("show dashboard")) {
+            windowMode = "expanded_pill";
+            pushStateToHud();
+            announceLocal("Dashboard ready.");
+            return true;
+        }
+        if (lower.startsWith("switch voice to ") || lower.startsWith("change voice to ") || lower.startsWith("use voice ")) {
+            String target = lower.replaceFirst("^(switch voice to|change voice to|use voice)\\s+", "").trim();
+            VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(target);
+            activeChar = preset.key;
+            activeVoice = preset.providerVoice;
+            applyVoicePersonaTts(activeChar);
+            announceLocal("Voice persona switched to " + activeChar.replace("_", " ") + ".");
+            return true;
+        }
+        return false;
+    }
+
+    private void announceLocal(String msg) {
+        status = "speaking";
+        subtitle = "VICTOR: " + msg;
+        pushStateToHud();
+        uiHandler.post(() -> speakVictorDsp(msg));
+    }
+
     private void runAssistantCommand(String text) {
         if (text == null || text.trim().isEmpty()) {
+            return;
+        }
+        if (handleLocalUiVoiceCommand(text)) {
             return;
         }
         status = "thinking";
@@ -229,15 +483,20 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String result = VictorAssistantCore.executeNaturalCommand(this, text);
             status = "speaking";
-            subtitle = result;
+            subtitle = "VICTOR: " + result;
             pushStateToHud();
+            uiHandler.post(() -> speakVictorDsp(result));
+        }, "victor-cmd-exec").start();
+    }
 
-            uiHandler.post(() -> speakRobotic(result));
-            uiHandler.postDelayed(() -> {
-                status = "idle";
-                pushStateToHud();
-            }, 2200);
-        }).start();
+    private void stopAllSpeech() {
+        if (voiceEngine != null) {
+            voiceEngine.stopPlayback();
+        }
+        if (tts != null) {
+            tts.stop();
+        }
+        outputLevel = 0f;
     }
 
     private void startPcSyncLoop() {
@@ -257,9 +516,9 @@ public class MainActivity extends Activity {
                         if ("speak".equalsIgnoreCase(act) && payload != null) {
                             String say = payload.optString("text", "");
                             if (!say.isEmpty()) {
-                                subtitle = "[PC -> Phone] " + say;
+                                subtitle = "VICTOR: [PC] " + say;
                                 pushStateToHud();
-                                uiHandler.post(() -> speakRobotic(say));
+                                uiHandler.post(() -> speakVictorDsp(say));
                             }
                         } else if ("command".equalsIgnoreCase(act) && payload != null) {
                             String c = payload.optString("command", "");
@@ -280,12 +539,15 @@ public class MainActivity extends Activity {
     }
 
     private void applyVoicePersonaTts(String persona) {
+        VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(persona);
+        activeChar = preset.key;
+        activeVoice = preset.providerVoice;
         if (tts == null) {
             return;
         }
         try {
             if (tts.getVoices() != null) {
-                for (android.speech.tts.Voice v : tts.getVoices()) {
+                for (Voice v : tts.getVoices()) {
                     String n = v.getName().toLowerCase(Locale.ROOT);
                     if (v.getLocale() != null && "en".equalsIgnoreCase(v.getLocale().getLanguage())
                             && (n.contains("iom") || n.contains("iol") || n.contains("male") || n.contains("-b-") || n.contains("-d-"))) {
@@ -296,32 +558,27 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) {
         }
-        if ("optimus_prime".equals(persona) || "megatron".equals(persona)) {
-            tts.setPitch(0.62f);
-            tts.setSpeechRate(0.92f);
-        } else if ("ultron".equals(persona)) {
-            tts.setPitch(0.76f);
-            tts.setSpeechRate(0.96f);
-        } else {
-            tts.setPitch(0.90f);
-            tts.setSpeechRate(1.0f);
-        }
+        tts.setPitch(preset.pitch);
+        tts.setSpeechRate(preset.speechRate);
     }
 
     private void startVoiceCapture() {
-        status = "listening";
-        subtitle = "Listening via Android SpeechRecognizer...";
-        pushStateToHud();
-        try {
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "VICTOR Listening...");
-            startActivityForResult(intent, REQ_VOICE);
-        } catch (Exception e) {
-            status = "idle";
-            subtitle = "Voice recognizer unavailable: " + e.getMessage();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            subtitle = "Grant Microphone access for VICTOR's in-app voice assistant.";
             pushStateToHud();
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC_AUTO_LISTEN);
+            return;
         }
+        if (voiceEngine == null) {
+            return;
+        }
+        if (!voiceEngine.isListening() && !voiceEngine.hasAudioTranscriptionProvider()) {
+            subtitle = "Configure a Gemini, Groq, or OpenAI key in SETUP for VICTOR in-app voice (no Google popup).";
+            pushStateToHud();
+            showAiProviderDialog();
+            return;
+        }
+        voiceEngine.startListening();
     }
 
     private void toggleFloatingOrb() {
@@ -358,6 +615,7 @@ public class MainActivity extends Activity {
                 "Set VICTOR as Default Digital Assistant",
                 "Enable System UI Automation (Accessibility)",
                 "Enable Notification Hub Listener",
+                "Grant Do Not Disturb / Brightness Control Access",
                 "Grant Phone / Contacts / Mic / Camera Permissions"
         };
         new AlertDialog.Builder(this)
@@ -397,6 +655,9 @@ public class MainActivity extends Activity {
                             startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
                             break;
                         case 10:
+                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                            break;
+                        case 11:
                             requestAllRuntimePermissions();
                             break;
                     }
@@ -421,7 +682,7 @@ public class MainActivity extends Activity {
             }
         }
         TextView lbl = new TextView(this);
-        lbl.setText("Active AI Engine:");
+        lbl.setText("Active AI Engine (also powers in-app Voice):");
         layout.addView(lbl);
         layout.addView(provSpinner);
 
@@ -448,12 +709,16 @@ public class MainActivity extends Activity {
                 .setView(layout)
                 .setPositiveButton("Save Engine", (d, w) -> {
                     String sel = String.valueOf(provSpinner.getSelectedItem());
-                    prefs.edit()
+                    String savedKey = keyInp.getText().toString().trim();
+                    SharedPreferences.Editor ed = prefs.edit()
                             .putString(VictorAssistantCore.KEY_AI_PROVIDER, sel)
                             .putString(VictorAssistantCore.KEY_AI_MODEL, modelInp.getText().toString().trim())
                             .putString(VictorAssistantCore.KEY_AI_ENDPOINT, epInp.getText().toString().trim())
-                            .putString(VictorAssistantCore.KEY_AI_API_KEY, keyInp.getText().toString().trim())
-                            .apply();
+                            .putString(VictorAssistantCore.KEY_AI_API_KEY, savedKey);
+                    if ("gemini".equalsIgnoreCase(sel)) {
+                        ed.putString(VictorAssistantCore.KEY_GEMINI_API_KEY, savedKey);
+                    }
+                    ed.apply();
                     subtitle = "AI Provider updated: " + sel.toUpperCase(Locale.ROOT);
                     pushStateToHud();
                 })
@@ -507,7 +772,7 @@ public class MainActivity extends Activity {
                         String res = VictorPcLinkClient.pairWithPc(this, pcUrl, code, em);
                         subtitle = res;
                         pushStateToHud();
-                        uiHandler.post(() -> speakRobotic(res));
+                        uiHandler.post(() -> speakVictorDsp(res));
                     }).start();
                 })
                 .setNegativeButton("Cancel", null)
@@ -540,23 +805,12 @@ public class MainActivity extends Activity {
         requestPermissions(perms.toArray(new String[0]), REQ_PERMS);
     }
 
-    private void promptPreference(String title, String hint, String prefKey, boolean secret) {
-        EditText input = new EditText(this);
-        if (secret) {
-            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MIC_AUTO_LISTEN && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startVoiceCapture();
         }
-        input.setHint(hint);
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setView(input)
-                .setPositiveButton("Save", (d, w) -> {
-                    SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
-                    prefs.edit().putString(prefKey, input.getText().toString().trim()).apply();
-                    subtitle = title + " saved cleanly.";
-                    pushStateToHud();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
     }
 
     @Override
@@ -574,20 +828,6 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_VOICE && resultCode == RESULT_OK && data != null) {
-            ArrayList<String> matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-            if (matches != null && !matches.isEmpty()) {
-                runAssistantCommand(matches.get(0));
-            }
-        } else if (requestCode == REQ_VOICE) {
-            status = "idle";
-            pushStateToHud();
-        }
-    }
-
-    @Override
     public void onBackPressed() {
         if (webView != null && webView.getUrl() != null && webView.getUrl().contains("memory_city.html")) {
             webView.loadUrl("http://127.0.0.1:" + VictorLocalWebServer.PORT + "/index.html");
@@ -598,6 +838,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (voiceEngine != null) {
+            voiceEngine.release();
+        }
         if (tts != null) {
             tts.shutdown();
         }
@@ -619,19 +862,34 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void startVoiceCapture() {
+            uiHandler.post(MainActivity.this::startVoiceCapture);
+        }
+
+        @JavascriptInterface
+        public void toggleHandsFree() {
+            uiHandler.post(MainActivity.this::toggleHandsFreeMode);
+        }
+
+        @JavascriptInterface
         public void toggleMute() {
             muted = !muted;
+            if (muted) {
+                stopAllSpeech();
+            }
             subtitle = muted ? "Voice audio muted." : "Voice audio active.";
             pushStateToHud();
         }
 
         @JavascriptInterface
         public void interrupt() {
-            if (tts != null) {
-                tts.stop();
+            if (voiceEngine != null) {
+                voiceEngine.cancelListening();
             }
+            stopAllSpeech();
             status = "idle";
-            subtitle = "Speech stopped.";
+            subtitle = "Stopped.";
+            updateQuickButtons();
             pushStateToHud();
         }
 
@@ -641,7 +899,8 @@ public class MainActivity extends Activity {
             if ("hidden".equals(clean) || "minimized".equals(clean)) {
                 uiHandler.post(() -> moveTaskToBack(true));
             } else if ("compact".equals(clean)) {
-                uiHandler.post(() -> toggleFloatingOrb());
+                windowMode = "compact";
+                pushStateToHud();
             } else {
                 windowMode = clean;
                 pushStateToHud();
@@ -649,16 +908,61 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setAlwaysOnTop(boolean enabled) {
+            alwaysOnTop = enabled;
+            uiHandler.post(() -> {
+                if (enabled && !overlayRunning) {
+                    toggleFloatingOrb();
+                } else if (!enabled && overlayRunning) {
+                    toggleFloatingOrb();
+                }
+            });
+            pushStateToHud();
+        }
+
+        @JavascriptInterface
+        public void setAutonomyMode(String mode) {
+            String clean = mode == null ? "autopilot" : mode.trim().toLowerCase(Locale.ROOT);
+            autonomyMode = clean;
+            subtitle = "Autonomy mode: " + clean.toUpperCase(Locale.ROOT);
+            pushStateToHud();
+        }
+
+        @JavascriptInterface
+        public void runVictorBriefing() {
+            runAssistantCommand("briefing");
+        }
+
+        @JavascriptInterface
+        public void saveApiKey(String keyName, String value) {
+            String v = value == null ? "" : value.trim();
+            if ("GEMINI_API_KEY".equalsIgnoreCase(keyName) && !v.isEmpty()) {
+                SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
+                prefs.edit()
+                        .putString(VictorAssistantCore.KEY_GEMINI_API_KEY, v)
+                        .putString(VictorAssistantCore.KEY_AI_API_KEY, v)
+                        .putString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini")
+                        .apply();
+                subtitle = "Gemini API key saved securely on device.";
+                pushStateToHud();
+            }
+        }
+
+        @JavascriptInterface
         public void setVoiceProfile(String profile) {
-            activeChar = profile == null ? "optimus_prime" : profile.trim().toLowerCase(Locale.ROOT);
-            applyVoicePersonaTts(activeChar);
+            applyVoicePersonaTts(profile);
             subtitle = "Voice persona switched to " + activeChar.replace("_", " ");
             pushStateToHud();
         }
 
         @JavascriptInterface
         public void calibrateMicrophone() {
-            uiHandler.post(() -> startVoiceCapture());
+            uiHandler.post(MainActivity.this::startVoiceCapture);
+        }
+
+        @JavascriptInterface
+        public void openSetup() {
+            uiHandler.post(MainActivity.this::showAndroidControlSheet);
         }
 
         @JavascriptInterface

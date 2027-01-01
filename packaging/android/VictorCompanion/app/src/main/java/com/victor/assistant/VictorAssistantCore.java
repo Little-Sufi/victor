@@ -1,6 +1,7 @@
 package com.victor.assistant;
 
 import android.app.ActivityManager;
+import android.app.NotificationManager;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
@@ -19,7 +20,9 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
 import android.provider.AlarmClock;
+import android.provider.CalendarContract;
 import android.provider.ContactsContract;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.KeyEvent;
 
@@ -33,8 +36,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Full-spectrum VICTOR Android System & Autonomous Feature Router.
@@ -122,8 +129,17 @@ public final class VictorAssistantCore {
         }
     }
 
-    public static String executeNaturalCommand(Context ctx, String rawInput) {
+    public static String normalizeVoiceInput(String rawInput) {
         String text = rawInput == null ? "" : rawInput.trim();
+        // Strip leading wake/politeness prefixes and trailing sentence punctuation from voice transcripts.
+        text = text.replaceFirst("(?i)^(?:hey|ok|okay|hi|yo)?[\\s,]*victor[\\s,:-]*", "");
+        text = text.replaceFirst("(?i)^(?:please|kindly|can you|could you|would you)[\\s,]+", "");
+        text = text.replaceAll("[.!?]+$", "").trim();
+        return text;
+    }
+
+    public static String executeNaturalCommand(Context ctx, String rawInput) {
+        String text = normalizeVoiceInput(rawInput);
         if (text.isEmpty()) {
             return "Please enter or speak a command.";
         }
@@ -136,29 +152,39 @@ public final class VictorAssistantCore {
         }
 
         // 2. Navigation & System UI Automation (Accessibility)
-        if (lower.equals("home") || lower.contains("go home")) {
+        if (lower.equals("home") || lower.contains("go home") || lower.equals("home screen")) {
             return triggerAccessibilityAction("home", "Returned to Home screen.");
         }
         if (lower.equals("back") || lower.contains("go back")) {
             return triggerAccessibilityAction("back", "Navigated Back.");
         }
-        if (lower.contains("recent")) {
+        if (lower.contains("recent") || lower.contains("app switcher")) {
             return triggerAccessibilityAction("recents", "Opened Recent Apps.");
         }
-        if (lower.contains("screenshot") || lower.contains("capture screen")) {
+        if (lower.contains("screenshot") || lower.contains("capture screen") || lower.contains("take a screenshot")) {
             return triggerAccessibilityAction("screenshot", "Captured smartphone screenshot.");
         }
-        if (lower.contains("lock screen") || lower.equals("lock phone")) {
+        if (lower.contains("lock screen") || lower.equals("lock phone") || lower.equals("lock device")) {
             return triggerAccessibilityAction("lock", "Locked phone screen.");
         }
-        if (lower.contains("quick settings")) {
+        if (lower.contains("quick settings") || lower.contains("control center")) {
             return triggerAccessibilityAction("quick_settings", "Opened Quick Settings panel.");
+        }
+        if (lower.contains("power menu") || lower.contains("power dialog")) {
+            return triggerAccessibilityAction("power_dialog", "Opened Power Menu.");
+        }
+        if (lower.contains("split screen")) {
+            return triggerAccessibilityAction("split_screen", "Toggled split screen.");
+        }
+        if (lower.equals("read screen") || lower.contains("what is on my screen") || lower.contains("what's on my screen")) {
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            return acc != null ? acc.readScreenSummary() : "Enable VICTOR System Automation in Accessibility Settings.";
         }
         if (lower.equals("ui tree") || lower.contains("inspect screen")) {
             VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
             return acc != null ? acc.dumpUiTreeJson() : "Enable VICTOR System Automation in Accessibility Settings.";
         }
-        if (lower.contains("notification") && (lower.contains("read") || lower.contains("check") || lower.contains("list"))) {
+        if (lower.contains("notification") && (lower.contains("read") || lower.contains("check") || lower.contains("list") || lower.contains("my"))) {
             JSONArray arr = VictorNotificationService.getRecentArray();
             if (arr.length() == 0) {
                 return "No notifications captured yet. Enable VICTOR Notification Hub in Android settings.";
@@ -173,11 +199,23 @@ public final class VictorAssistantCore {
             }
             return sb.toString().trim();
         }
-        if (lower.contains("show notification")) {
+        if (lower.contains("show notification") || lower.contains("open notification")) {
             return triggerAccessibilityAction("notifications", "Expanded Notification shade.");
         }
 
-        // 3. Hardware Settings, Volume & Media Keys
+        // 3. Hardware Settings, DND, Ringer, Brightness, Volume & Media Keys
+        if (lower.contains("do not disturb") || lower.equals("dnd on") || lower.equals("dnd off")) {
+            return setDoNotDisturb(ctx, !lower.contains("off") && !lower.contains("disable"));
+        }
+        if (lower.contains("silent mode") || lower.equals("mute phone") || lower.equals("put phone on silent")) {
+            return setRingerMode(ctx, AudioManager.RINGER_MODE_SILENT, "Phone set to Silent mode.");
+        }
+        if (lower.contains("vibrate mode") || lower.equals("put phone on vibrate")) {
+            return setRingerMode(ctx, AudioManager.RINGER_MODE_VIBRATE, "Phone set to Vibrate mode.");
+        }
+        if (lower.contains("normal mode") || lower.contains("ring mode") || lower.equals("unmute phone")) {
+            return setRingerMode(ctx, AudioManager.RINGER_MODE_NORMAL, "Phone ringer set to Normal mode.");
+        }
         if (lower.contains("wifi") || lower.contains("wi-fi")) {
             Intent panel = new Intent(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     ? Settings.Panel.ACTION_WIFI
@@ -185,38 +223,77 @@ public final class VictorAssistantCore {
             ctx.startActivity(panel);
             return "Opened Android Wi-Fi settings panel.";
         }
+        if (lower.contains("mobile data") || lower.contains("cellular")) {
+            ctx.startActivity(new Intent(Settings.ACTION_DATA_ROAMING_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Mobile Data settings.";
+        }
+        if (lower.contains("airplane mode") || lower.contains("flight mode")) {
+            ctx.startActivity(new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Airplane Mode settings.";
+        }
+        if (lower.contains("hotspot") || lower.contains("tethering")) {
+            ctx.startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Hotspot & Wireless settings.";
+        }
+        if (lower.contains("location settings") || lower.contains("turn on gps") || lower.contains("gps settings")) {
+            ctx.startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Location / GPS settings.";
+        }
+        if (lower.contains("battery saver") || lower.contains("power saver")) {
+            ctx.startActivity(new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Battery Saver settings.";
+        }
+        if (lower.contains("sound settings")) {
+            ctx.startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Sound settings.";
+        }
+        if (lower.contains("storage settings")) {
+            ctx.startActivity(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Storage settings.";
+        }
+        if (lower.contains("accessibility settings")) {
+            ctx.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Accessibility settings.";
+        }
         if (lower.contains("bluetooth")) {
             ctx.startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return "Opened Bluetooth settings.";
         }
-        if (lower.contains("display settings") || lower.contains("brightness")) {
-            ctx.startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            return "Opened Display & Brightness settings.";
+        if (lower.contains("brightness") || lower.contains("display settings")) {
+            return handleBrightnessCommand(ctx, lower);
         }
         if (lower.contains("volume")) {
-            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-            if (am != null) {
-                if (lower.contains("mute") || lower.contains("silent")) {
-                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI);
-                    return "Muted media audio.";
-                } else if (lower.contains("up") || lower.contains("raise") || lower.contains("louder")) {
-                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
-                    return "Raised media volume.";
-                } else if (lower.contains("down") || lower.contains("lower")) {
-                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
-                    return "Lowered media volume.";
-                }
-            }
+            return handleVolumeCommand(ctx, lower);
         }
-        if (lower.equals("play") || lower.equals("pause") || lower.contains("play pause") || lower.contains("next track") || lower.contains("previous track")) {
+        if (lower.equals("play") || lower.equals("pause") || lower.equals("resume") || lower.equals("stop music")
+                || lower.contains("play pause") || lower.contains("next track") || lower.contains("next song")
+                || lower.contains("skip song") || lower.contains("skip track") || lower.contains("previous track")
+                || lower.contains("previous song")) {
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am != null) {
-                int code = lower.contains("next") ? KeyEvent.KEYCODE_MEDIA_NEXT
-                        : (lower.contains("previous") ? KeyEvent.KEYCODE_MEDIA_PREVIOUS : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                int code = (lower.contains("next") || lower.contains("skip")) ? KeyEvent.KEYCODE_MEDIA_NEXT
+                        : (lower.contains("previous") ? KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                        : (lower.contains("stop music") ? KeyEvent.KEYCODE_MEDIA_STOP
+                        : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
                 am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
                 am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
-                return "Dispatched media control key (" + code + ").";
+                return "Media command executed.";
             }
+        }
+        if (lower.contains("take a selfie") || lower.equals("selfie")) {
+            Intent cam = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                    .putExtra("android.intent.extras.CAMERA_FACING", 1)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(cam);
+            return "Opened front camera for selfie.";
+        }
+        if (lower.contains("take a photo") || lower.contains("take photo") || lower.contains("take picture") || lower.equals("camera")) {
+            ctx.startActivity(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened camera.";
+        }
+        if (lower.contains("record video") || lower.contains("take a video")) {
+            ctx.startActivity(new Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened video camera.";
         }
 
         // 4. Security Posture, Cyber Recon, Business & Telemetry
@@ -305,35 +382,69 @@ public final class VictorAssistantCore {
             return VictorPdfPublisher.publishPdf(ctx, title, body);
         }
 
-        // 6. Calling, SMS Composer & Alarms
-        if (lower.startsWith("call ")) {
-            return placeCall(ctx, text.substring(5).trim());
+        // 6. Calling, SMS/WhatsApp/Email Composers, Alarms, Timers & Calendar
+        if (lower.startsWith("call ") || lower.startsWith("dial ")) {
+            String target = text.replaceFirst("(?i)^(call|dial)\\s+", "").trim();
+            return placeCall(ctx, target);
         }
-        if ((lower.startsWith("sms ") || lower.startsWith("text ")) && text.contains(":")) {
+        if (lower.startsWith("whatsapp ")) {
+            String rest = text.substring(9).trim();
+            Matcher wm = Pattern.compile("^(?:to\\s+)?(.+?)\\s+(?:saying|message|:)\\s+(.+)$", Pattern.CASE_INSENSITIVE).matcher(rest);
+            if (wm.find()) {
+                return composeWhatsApp(ctx, wm.group(1).trim(), wm.group(2).trim());
+            }
+            if (rest.contains(":")) {
+                int c = rest.indexOf(':');
+                return composeWhatsApp(ctx, rest.substring(0, c).trim(), rest.substring(c + 1).trim());
+            }
+            return launchAppByName(ctx, "whatsapp");
+        }
+        if (lower.startsWith("email ") || lower.startsWith("send email to ")) {
+            Matcher em = Pattern.compile("(?i)(?:send\\s+)?email\\s+(?:to\\s+)?([^\\s]+@[^\\s]+)(?:\\s+subject\\s+(.+?))?(?:\\s+body\\s+(.+))?$").matcher(text);
+            if (em.find()) {
+                return composeEmail(ctx, em.group(1), em.group(2) != null ? em.group(2).trim() : "", em.group(3) != null ? em.group(3).trim() : "");
+            }
+        }
+        if ((lower.startsWith("sms ") || lower.startsWith("text ") || lower.startsWith("send message to ") || lower.startsWith("message ")) && text.contains(":")) {
             int colon = text.indexOf(':');
-            String dest = text.substring(text.indexOf(' ') + 1, colon).trim();
+            String prefix = text.substring(0, colon).replaceFirst("(?i)^(send\\s+message\\s+to|message|sms|text)\\s+", "").trim();
             String msg = text.substring(colon + 1).trim();
-            return composeSms(ctx, dest, msg);
+            return composeSms(ctx, prefix, msg);
         }
-        if (lower.contains("alarm") && text.matches(".*\\b\\d{1,2}:\\d{2}\\b.*")) {
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b(\\d{1,2}):(\\d{2})\\b").matcher(text);
+        if (lower.startsWith("text ") || lower.startsWith("sms ") || lower.startsWith("send message to ")) {
+            Matcher sm = Pattern.compile("(?i)^(?:send\\s+message\\s+to|sms|text)\\s+(.+?)\\s+(?:saying|that|message)\\s+(.+)$").matcher(text);
+            if (sm.find()) {
+                return composeSms(ctx, sm.group(1).trim(), sm.group(2).trim());
+            }
+        }
+        if (lower.contains("show alarms") || lower.equals("alarms")) {
+            ctx.startActivity(new Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened alarms.";
+        }
+        if (lower.contains("alarm")) {
+            Matcher m = Pattern.compile("(?i)\\b(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)?\\b").matcher(text);
             if (m.find()) {
                 int hour = Integer.parseInt(m.group(1));
-                int min = Integer.parseInt(m.group(2));
-                Intent alarm = new Intent(AlarmClock.ACTION_SET_ALARM)
-                        .putExtra(AlarmClock.EXTRA_HOUR, hour)
-                        .putExtra(AlarmClock.EXTRA_MINUTES, min)
-                        .putExtra(AlarmClock.EXTRA_MESSAGE, "VICTOR Alarm")
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                ctx.startActivity(alarm);
-                return String.format(Locale.US, "Scheduled alarm for %02d:%02d.", hour, min);
+                int min = m.group(2) != null ? Integer.parseInt(m.group(2)) : 0;
+                String ampm = m.group(3) != null ? m.group(3).toLowerCase(Locale.ROOT) : "";
+                if (ampm.startsWith("p") && hour < 12) hour += 12;
+                if (ampm.startsWith("a") && hour == 12) hour = 0;
+                if (hour >= 0 && hour <= 23 && min >= 0 && min <= 59) {
+                    Intent alarm = new Intent(AlarmClock.ACTION_SET_ALARM)
+                            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                            .putExtra(AlarmClock.EXTRA_MINUTES, min)
+                            .putExtra(AlarmClock.EXTRA_MESSAGE, "VICTOR Alarm")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(alarm);
+                    return String.format(Locale.US, "Scheduled alarm for %02d:%02d.", hour, min);
+                }
             }
         }
         if (lower.contains("timer") && text.matches(".*\\b\\d+\\b.*")) {
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b(\\d+)\\b").matcher(text);
+            Matcher m = Pattern.compile("\\b(\\d+)\\b").matcher(text);
             if (m.find()) {
                 int val = Integer.parseInt(m.group(1));
-                int secs = lower.contains("minute") ? val * 60 : val;
+                int secs = lower.contains("hour") ? val * 3600 : (lower.contains("minute") ? val * 60 : val);
                 Intent timer = new Intent(AlarmClock.ACTION_SET_TIMER)
                         .putExtra(AlarmClock.EXTRA_LENGTH, secs)
                         .putExtra(AlarmClock.EXTRA_MESSAGE, "VICTOR Timer")
@@ -343,15 +454,54 @@ public final class VictorAssistantCore {
                 return "Started countdown timer for " + secs + "s.";
             }
         }
-
-        // 7. Tap UI control, Scroll/Swipe, Clipboard & Open Android App
-        if (lower.contains("scroll down")) {
-            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
-            return acc != null && acc.swipe(500f, 1500f, 500f, 500f, 280) ? "Scrolled down." : "Enable VICTOR System Automation to scroll.";
+        if (lower.startsWith("calendar event ") || lower.startsWith("schedule event ") || lower.startsWith("create event ")) {
+            String title = text.replaceFirst("(?i)^(calendar\\s+event|schedule\\s+event|create\\s+event)\\s+", "").trim();
+            Intent cal = new Intent(Intent.ACTION_INSERT)
+                    .setData(CalendarContract.Events.CONTENT_URI)
+                    .putExtra(CalendarContract.Events.TITLE, title)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(cal);
+            return "Opened calendar event draft: " + title;
         }
-        if (lower.contains("scroll up")) {
+
+        // 7. Touch Gestures, Typing, Scroll/Swipe, Clipboard, Maps/Media/URL & App Launch
+        if (lower.startsWith("type ") || lower.startsWith("enter text ")) {
+            String toType = text.replaceFirst("(?i)^(type|enter\\s+text)\\s+", "");
             VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
-            return acc != null && acc.swipe(500f, 500f, 500f, 1500f, 280) ? "Scrolled up." : "Enable VICTOR System Automation to scroll.";
+            if (acc == null) {
+                return "Enable VICTOR System Automation in Accessibility Settings to type text.";
+            }
+            return acc.typeText(toType) ? "Typed text into active field." : "No editable text field focused.";
+        }
+        if (lower.equals("press enter") || lower.equals("hit enter") || lower.equals("submit")) {
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            return acc != null && acc.pressEnter() ? "Pressed enter." : "Enable VICTOR System Automation or focus an input field.";
+        }
+        if (lower.contains("scroll down") || lower.equals("swipe up")) {
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            return acc != null && acc.swipeDirection("down") ? "Scrolled down." : "Enable VICTOR System Automation to scroll.";
+        }
+        if (lower.contains("scroll up") || lower.equals("swipe down")) {
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            return acc != null && acc.swipeDirection("up") ? "Scrolled up." : "Enable VICTOR System Automation to scroll.";
+        }
+        if (lower.contains("swipe left")) {
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            return acc != null && acc.swipeDirection("left") ? "Swiped left." : "Enable VICTOR System Automation to swipe.";
+        }
+        if (lower.contains("swipe right")) {
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            return acc != null && acc.swipeDirection("right") ? "Swiped right." : "Enable VICTOR System Automation to swipe.";
+        }
+        if (lower.startsWith("long press ")) {
+            String label = text.substring(11).trim();
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            if (acc == null) {
+                return "Enable VICTOR System Automation in Accessibility Settings to long press controls.";
+            }
+            return acc.longPressNodeByText(label)
+                    ? "Long-pressed '" + label + "'."
+                    : "No control found matching '" + label + "'.";
         }
         if (lower.startsWith("copy ")) {
             String clipText = text.substring(5).trim();
@@ -370,17 +520,59 @@ public final class VictorAssistantCore {
             return "Android clipboard is empty.";
         }
         if (lower.startsWith("tap ") || lower.startsWith("click ")) {
-            String label = text.substring(text.indexOf(' ') + 1).trim();
+            String arg = text.substring(text.indexOf(' ') + 1).trim();
             VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
             if (acc == null) {
                 return "Enable VICTOR System Automation in Accessibility Settings to tap controls.";
             }
-            return acc.clickNodeByText(label)
-                    ? "Tapped UI control matching '" + label + "'."
-                    : "No clickable control found matching '" + label + "'.";
+            Matcher xy = Pattern.compile("^(\\d+(?:\\.\\d+)?)[\\s,]+(\\d+(?:\\.\\d+)?)$").matcher(arg);
+            if (xy.find()) {
+                float x = Float.parseFloat(xy.group(1));
+                float y = Float.parseFloat(xy.group(2));
+                return acc.tapAt(x, y) ? "Tapped coordinates (" + Math.round(x) + ", " + Math.round(y) + ")." : "Tap failed.";
+            }
+            return acc.clickNodeByText(arg)
+                    ? "Tapped UI control matching '" + arg + "'."
+                    : "No clickable control found matching '" + arg + "'.";
+        }
+        if (lower.startsWith("navigate to ") || lower.startsWith("directions to ")) {
+            String place = text.replaceFirst("(?i)^(navigate|directions)\\s+to\\s+", "").trim();
+            String encoded = Uri.encode(place);
+            try {
+                Intent nav = new Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + encoded))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(nav);
+                return "Started navigation to " + place + ".";
+            } catch (Exception e) {
+                Intent geo = new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + encoded))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(geo);
+                return "Opened maps for " + place + ".";
+            }
+        }
+        if (lower.startsWith("search youtube for ") || lower.startsWith("play on youtube ")) {
+            String q = text.replaceFirst("(?i)^(search\\s+youtube\\s+for|play\\s+on\\s+youtube)\\s+", "").trim();
+            try {
+                Intent yt = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q)))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(yt);
+                return "Searching YouTube for " + q + ".";
+            } catch (Exception e) {
+                return "YouTube launch error: " + e.getMessage();
+            }
+        }
+        if (lower.startsWith("open http://") || lower.startsWith("open https://")) {
+            String u = text.substring(5).trim();
+            ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened URL " + u + ".";
         }
         if (lower.startsWith("open ") || lower.startsWith("launch ")) {
-            return launchAppByName(ctx, text.substring(text.indexOf(' ') + 1).trim());
+            String appQuery = text.substring(text.indexOf(' ') + 1).trim();
+            if (appQuery.equalsIgnoreCase("settings")) {
+                ctx.startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return "Opened Android Settings.";
+            }
+            return launchAppByName(ctx, appQuery);
         }
 
         // 8. Web Search & Public Web Fetch
@@ -417,6 +609,115 @@ public final class VictorAssistantCore {
 
         // 10. Gemini AI Query (injecting Vault Context + Device Telemetry + Anti-Hallucination Guard)
         return queryGemini(ctx, vault, text);
+    }
+
+    private static String setDoNotDisturb(Context ctx, boolean enable) {
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) {
+            return "Notification manager unavailable.";
+        }
+        if (!nm.isNotificationPolicyAccessGranted()) {
+            ctx.startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Grant Do Not Disturb access for VICTOR, then try again.";
+        }
+        nm.setInterruptionFilter(enable ? NotificationManager.INTERRUPTION_FILTER_NONE : NotificationManager.INTERRUPTION_FILTER_ALL);
+        return enable ? "Do Not Disturb turned ON." : "Do Not Disturb turned OFF.";
+    }
+
+    private static String setRingerMode(Context ctx, int mode, String okMsg) {
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            return "Audio manager unavailable.";
+        }
+        try {
+            am.setRingerMode(mode);
+            return okMsg;
+        } catch (SecurityException e) {
+            ctx.startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Grant Do Not Disturb policy access to switch ringer mode.";
+        }
+    }
+
+    private static String handleBrightnessCommand(Context ctx, String lower) {
+        Matcher pctMatcher = Pattern.compile("(\\d{1,3})\\s*%?").matcher(lower);
+        boolean wantsChange = lower.contains("up") || lower.contains("down") || lower.contains("max") || lower.contains("min") || pctMatcher.find();
+        if (!wantsChange || !Settings.System.canWrite(ctx)) {
+            if (wantsChange && !Settings.System.canWrite(ctx)) {
+                Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + ctx.getPackageName()))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(i);
+                return "Grant 'Modify system settings' so VICTOR can adjust screen brightness directly.";
+            }
+            ctx.startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return "Opened Display & Brightness settings.";
+        }
+        int cur = Settings.System.getInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
+        int target = cur;
+        Matcher m = Pattern.compile("\\b(\\d{1,3})\\b").matcher(lower);
+        if (lower.contains("max")) {
+            target = 255;
+        } else if (lower.contains("min") || lower.contains("lowest")) {
+            target = 15;
+        } else if (m.find()) {
+            int pct = Math.max(0, Math.min(100, Integer.parseInt(m.group(1))));
+            target = Math.max(10, Math.round((pct / 100f) * 255f));
+        } else if (lower.contains("up") || lower.contains("higher") || lower.contains("brighter")) {
+            target = Math.min(255, cur + 50);
+        } else if (lower.contains("down") || lower.contains("lower") || lower.contains("dimmer")) {
+            target = Math.max(10, cur - 50);
+        }
+        Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+        Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, target);
+        return "Screen brightness set to " + Math.round((target * 100f) / 255f) + "%.";
+    }
+
+    private static String handleVolumeCommand(Context ctx, String lower) {
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            return "Audio manager unavailable.";
+        }
+        int stream = AudioManager.STREAM_MUSIC;
+        String label = "media";
+        if (lower.contains("alarm")) {
+            stream = AudioManager.STREAM_ALARM;
+            label = "alarm";
+        } else if (lower.contains("ring")) {
+            stream = AudioManager.STREAM_RING;
+            label = "ring";
+        } else if (lower.contains("call")) {
+            stream = AudioManager.STREAM_VOICE_CALL;
+            label = "call";
+        }
+        int max = Math.max(1, am.getStreamMaxVolume(stream));
+        if (lower.contains("unmute")) {
+            am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI);
+            return "Unmuted " + label + " volume.";
+        }
+        if (lower.contains("mute") || lower.contains("silent")) {
+            am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI);
+            return "Muted " + label + " volume.";
+        }
+        if (lower.contains("max") || lower.contains("full")) {
+            am.setStreamVolume(stream, max, AudioManager.FLAG_SHOW_UI);
+            return "Set " + label + " volume to 100%.";
+        }
+        Matcher m = Pattern.compile("\\b(\\d{1,3})\\b").matcher(lower);
+        if (m.find()) {
+            int pct = Math.max(0, Math.min(100, Integer.parseInt(m.group(1))));
+            int idx = Math.round((pct / 100f) * max);
+            am.setStreamVolume(stream, idx, AudioManager.FLAG_SHOW_UI);
+            return "Set " + label + " volume to " + pct + "%.";
+        }
+        if (lower.contains("up") || lower.contains("raise") || lower.contains("louder") || lower.contains("increase")) {
+            am.adjustStreamVolume(stream, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+            return "Raised " + label + " volume.";
+        }
+        if (lower.contains("down") || lower.contains("lower") || lower.contains("decrease") || lower.contains("quieter")) {
+            am.adjustStreamVolume(stream, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+            return "Lowered " + label + " volume.";
+        }
+        int pct = Math.round((am.getStreamVolume(stream) * 100f) / max);
+        return "Current " + label + " volume is " + pct + "%.";
     }
 
     public static String setFlashlight(Context ctx, boolean enable) {
@@ -499,19 +800,96 @@ public final class VictorAssistantCore {
         }
     }
 
+    public static String composeWhatsApp(Context ctx, String destination, String message) {
+        String resolved = resolveContactPhone(ctx, destination).replaceAll("[^0-9]", "");
+        if (resolved.isEmpty()) {
+            return "Could not resolve phone number for WhatsApp recipient '" + destination + "'.";
+        }
+        try {
+            String url = "https://api.whatsapp.com/send?phone=" + resolved + "&text=" + URLEncoder.encode(message, "UTF-8");
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+            return "Opened WhatsApp draft for " + destination + ".";
+        } catch (Exception e) {
+            return "WhatsApp launch error: " + e.getMessage();
+        }
+    }
+
+    public static String composeEmail(Context ctx, String recipient, String subject, String body) {
+        try {
+            Intent email = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + recipient))
+                    .putExtra(Intent.EXTRA_SUBJECT, subject)
+                    .putExtra(Intent.EXTRA_TEXT, body)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(email);
+            return "Opened email draft to " + recipient + ".";
+        } catch (Exception e) {
+            return "Email composer error: " + e.getMessage();
+        }
+    }
+
+    private static final Map<String, String> APP_ALIASES = new HashMap<>();
+    static {
+        APP_ALIASES.put("play store", "com.android.vending");
+        APP_ALIASES.put("youtube", "com.google.android.youtube");
+        APP_ALIASES.put("gmail", "com.google.android.gm");
+        APP_ALIASES.put("maps", "com.google.android.apps.maps");
+        APP_ALIASES.put("chrome", "com.android.chrome");
+        APP_ALIASES.put("whatsapp", "com.whatsapp");
+        APP_ALIASES.put("instagram", "com.instagram.android");
+        APP_ALIASES.put("spotify", "com.spotify.music");
+        APP_ALIASES.put("telegram", "org.telegram.messenger");
+        APP_ALIASES.put("phone", "dialer");
+        APP_ALIASES.put("messages", "messaging");
+        APP_ALIASES.put("browser", "chrome");
+    }
+
     public static String launchAppByName(Context ctx, String query) {
         PackageManager pm = ctx.getPackageManager();
         List<ApplicationInfo> apps = pm.getInstalledApplications(0);
-        String target = query.toLowerCase(Locale.ROOT);
+        String target = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        String alias = APP_ALIASES.get(target);
+
+        ApplicationInfo bestApp = null;
+        String bestLabel = "";
+        int bestScore = 0;
+
         for (ApplicationInfo app : apps) {
+            Intent launch = pm.getLaunchIntentForPackage(app.packageName);
+            if (launch == null) {
+                continue;
+            }
             String label = pm.getApplicationLabel(app).toString();
-            if (label.toLowerCase(Locale.ROOT).contains(target) || app.packageName.toLowerCase(Locale.ROOT).contains(target)) {
-                Intent launch = pm.getLaunchIntentForPackage(app.packageName);
-                if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ctx.startActivity(launch);
-                    return "Launched " + label + " (" + app.packageName + ").";
-                }
+            String lLow = label.toLowerCase(Locale.ROOT);
+            String pLow = app.packageName.toLowerCase(Locale.ROOT);
+
+            int score = 0;
+            if (alias != null && (pLow.equals(alias) || pLow.contains(alias))) {
+                score = 100;
+            } else if (lLow.equals(target)) {
+                score = 95;
+            } else if (lLow.startsWith(target)) {
+                score = 75;
+            } else if (pLow.endsWith("." + target)) {
+                score = 65;
+            } else if (lLow.contains(target)) {
+                score = 45;
+            } else if (pLow.contains(target)) {
+                score = 30;
+            }
+
+            if (score > bestScore) {
+                bestScore = score;
+                bestApp = app;
+                bestLabel = label;
+            }
+        }
+        if (bestApp != null) {
+            Intent launch = pm.getLaunchIntentForPackage(bestApp.packageName);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(launch);
+                return "Launched " + bestLabel + " (" + bestApp.packageName + ").";
             }
         }
         return "No launchable app found matching '" + query + "'.";

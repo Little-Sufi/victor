@@ -1,0 +1,79 @@
+"""P7 tests: Android in-app VICTOR voice engine (no Google popup), local DSP, full-phone controls, and HUD sync."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ANDROID_DIR = ROOT / "packaging" / "android" / "VictorCompanion" / "app" / "src" / "main"
+JAVA_DIR = ANDROID_DIR / "java" / "com" / "victor" / "assistant"
+WEB_DIR = ANDROID_DIR / "assets" / "web"
+
+
+def test_no_google_native_voice_search_popup_in_android():
+    forbidden = ("RecognizerIntent", "ACTION_RECOGNIZE_SPEECH", "SpeechRecognizer")
+    offenders: list[str] = []
+    for p in ANDROID_DIR.rglob("*"):
+        if not p.is_file() or p.suffix not in {".java", ".kt", ".xml", ".js", ".html"}:
+            continue
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        for tok in forbidden:
+            if tok in text:
+                offenders.append(f"{p.relative_to(ROOT)}:{tok}")
+    assert offenders == [], f"Found forbidden Google voice search APIs: {offenders}"
+
+
+def test_victor_voice_engine_and_local_dsp_present():
+    dsp = (JAVA_DIR / "VictorAudioDsp.java").read_text(encoding="utf-8")
+    for token in ("metallic_bass", "deep_bass", "radio", "applyEffectPcm16", "resolvePreset", "computeRmsLevel", "wrapPcm16AsWav", "parseWavPcm"):
+        assert token in dsp, f"Missing {token} in VictorAudioDsp.java"
+
+    engine = (JAVA_DIR / "VictorVoiceEngine.java").read_text(encoding="utf-8")
+    for token in ("AudioRecord", "AudioTrack", "VOICE_COMMUNICATION", "transcribeGemini", "transcribeWhisper", "playWavWithDsp"):
+        assert token in engine, f"Missing {token} in VictorVoiceEngine.java"
+
+    main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
+    for token in ("VictorVoiceEngine", "synthesizeToFile", "playWavWithDsp", "toggleHandsFreeMode", "REQ_MIC_AUTO_LISTEN"):
+        assert token in main, f"Missing {token} in MainActivity.java"
+
+
+def test_full_phone_voice_controls_present():
+    acc = (JAVA_DIR / "VictorAccessibilityService.java").read_text(encoding="utf-8")
+    for token in ("swipeDirection", "typeText", "pressEnter", "longPressNodeByText", "readScreenSummary", "split_screen", "power_dialog"):
+        assert token in acc, f"Missing {token} in VictorAccessibilityService.java"
+
+    core = (JAVA_DIR / "VictorAssistantCore.java").read_text(encoding="utf-8")
+    for token in (
+        "normalizeVoiceInput",
+        "setDoNotDisturb",
+        "setRingerMode",
+        "handleBrightnessCommand",
+        "handleVolumeCommand",
+        "composeWhatsApp",
+        "composeEmail",
+        "APP_ALIASES",
+        "CalendarContract",
+        "MediaStore",
+    ):
+        assert token in core, f"Missing {token} in VictorAssistantCore.java"
+
+    manifest = (ANDROID_DIR / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "android.permission.WRITE_SETTINGS" in manifest
+    assert 'android:scheme="tel"' in manifest
+    assert 'android:scheme="smsto"' in manifest
+
+
+def test_android_web_hud_synced_and_bridged():
+    index_html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    assert "./android_bridge.js" in index_html
+    assert "qwebchannel.js" not in index_html
+    assert "./victor_shell.css" in index_html
+    assert (WEB_DIR / "aurora_orb.js").is_file()
+    assert (WEB_DIR / "victor_shell.css").is_file()
+
+    bridge = (WEB_DIR / "android_bridge.js").read_text(encoding="utf-8")
+    assert "window.victorApplyState" in bridge
+    assert "startVoiceCapture" in bridge
+    assert "toggleHandsFree" in bridge
+    assert "setAutonomyMode" in bridge
+    assert "saveApiKey" in bridge
