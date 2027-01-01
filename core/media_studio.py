@@ -50,7 +50,7 @@ class MediaStudio:
         str(Path.home() / "Downloads"),
         str(Path.home() / "Music"),
         str(Path.home() / "Desktop"),
-        str(Path("/home/amkc/victor")),
+        str(Path(__file__).resolve().parent.parent),
     ]
 
     VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".wmv"}

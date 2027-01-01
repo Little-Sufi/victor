@@ -1,19 +1,56 @@
-name: Build Multi-Platform Releases (Windows, Linux, Android)
+name: Build Multi-Platform Releases (Windows, Linux, macOS, Android)
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
+  pull_request:
   workflow_dispatch:
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  test-and-web:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install pytest
+        run: python -m pip install --upgrade pip pytest
+      - name: Run core P1-P4 unit & security tests
+        run: |
+          pytest tests/test_p1_live_engine.py \
+                 tests/test_p2_shell_and_controls.py \
+                 tests/test_p3_grounding_and_safeguards.py \
+                 tests/test_p4_intelligence_and_packaging.py -v
+      - name: Check & package web companion UI
+        run: |
+          cd interface/web
+          npm run check
+          node build.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victor-web-dist
+          path: interface/web/dist
+
+  build-windows:
+    needs: test-and-web
+    runs-on: windows-latest
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: victor-web-dist
+          path: interface/web/dist
       - run: |
           python -m pip install --upgrade pip pyinstaller
           if (Test-Path requirements.txt) { pip install -r requirements.txt }
@@ -24,26 +61,64 @@ jobs:
           path: dist/windows/victor.exe
 
   build-linux:
+    needs: test-and-web
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/download-artifact@v4
         with:
-          python-version: "3.13"
+          name: victor-web-dist
+          path: interface/web/dist
       - run: |
-          chmod +x packaging/linux/build_linux.sh
+          chmod +x packaging/linux/build_linux.sh packaging/linux/build_deb.sh
           ./packaging/linux/build_linux.sh
+          ./packaging/linux/build_deb.sh
       - uses: actions/upload-artifact@v4
         with:
           name: victor-linux-x64
-          path: dist/linux/victor
+          path: dist/linux/*
+
+  build-macos:
+    needs: test-and-web
+    runs-on: macos-latest
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: victor-web-dist
+          path: interface/web/dist
+      - run: |
+          chmod +x packaging/macos/build_macos.sh
+          ./packaging/macos/build_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victor-macos-app
+          path: dist/macos/VICTOR.app
 
   build-android:
+    needs: test-and-web
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: "temurin"
           java-version: "17"
-      - run: echo "Android companion Gradle project staged at packaging/android/VictorCompanion"
+      - uses: actions/download-artifact@v4
+        with:
+          name: victor-web-dist
+          path: interface/web/dist
+      - name: Check Android Gradle config alignment
+        run: |
+          grep -q 'applicationId = "com.victor.assistant"' packaging/android/VictorCompanion/app/build.gradle.kts
+          grep -q 'versionName = "5.0.0"' packaging/android/VictorCompanion/app/build.gradle.kts
+      - name: Build & sign APK when signing secret is present
+        if: env.VICTOR_KEYSTORE_PASSWORD != ''
+        env:
+          VICTOR_KEYSTORE_PASSWORD: ${{ secrets.VICTOR_KEYSTORE_PASSWORD }}
+        run: |
+          chmod +x packaging/android/build_apk.sh
+          ./packaging/android/build_apk.sh

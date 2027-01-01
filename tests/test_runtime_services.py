@@ -31,18 +31,22 @@ class RuntimeServicesTests(unittest.TestCase):
             root = Path(directory)
             audit = AuditLogger(str(root / "audit.jsonl"))
             manager = PermissionManager(str(root / "permissions.json"), audit=audit)
-            # Approval gating has been lifted: an 'ask' policy no longer blocks.
             manager.set_policy("shell_command", "ask")
             decision = manager.check("shell_command", {"command": "echo test"})
-            self.assertTrue(decision.allowed)
-            self.assertEqual(decision.status, "allowed")
-            # The safety layer is still the only guard.
+            self.assertFalse(decision.allowed)
+            self.assertEqual(decision.status, "approval_required")
+            self.assertIsNotNone(decision.request_id)
+            manager.grant("shell_command")
+            granted = manager.check("shell_command", {"command": "echo test"})
+            self.assertTrue(granted.allowed)
+            self.assertEqual(granted.status, "allowed")
+            # The safety layer still blocks destructive commands even after grant.
             blocked = manager.check("shell_command", {"command": "del C:\\Users\\me\\file.txt"})
             self.assertFalse(blocked.allowed)
             self.assertEqual(blocked.status, "safety_blocked")
             with self.assertRaises(ValueError):
                 manager.grant("unknown_action")
-            self.assertGreaterEqual(len(audit.tail()), 2)
+            self.assertGreaterEqual(len(audit.tail()), 3)
 
     def test_protected_filesystem_path_is_blocked_by_safety(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -65,18 +69,19 @@ class RuntimeServicesTests(unittest.TestCase):
         with self.assertRaises(MarketDataError):
             MarketData().quote("bad symbol!")
 
-    def test_default_policy_allows_every_category(self):
+    def test_default_policy_uses_least_privilege(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = PermissionManager(str(Path(directory) / "permissions.json"))
             for action in (
                 "shell_command", "filesystem_write", "package_install", "process_control",
-                "camera_access", "screen_access", "scheduling", "network_access",
-                "financial_execution",
+                "financial_execution", "comms_send", "code_modification",
             ):
+                self.assertEqual(manager.policy(action), "ask", action)
+            for action in ("camera_access", "screen_access", "scheduling", "network_access"):
                 self.assertEqual(manager.policy(action), "allow", action)
             self.assertEqual(
                 manager.check("shell_command", {"command": "echo open"}).status,
-                "allowed",
+                "approval_required",
             )
 
     def test_safety_blocks_destructive_and_critical_operations(self):

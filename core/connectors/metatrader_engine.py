@@ -1,18 +1,21 @@
-
-"""MetaTrader 5 & Advanced Crypto/Forex Trading Engine for VICTOR."""
+"""MetaTrader 5 & Market Analysis Engine for VICTOR (honest unavailable mode)."""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import random
-from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("victor.metatrader")
 
+
+def _demo_enabled() -> bool:
+    return os.getenv("VICTOR_ALLOW_DEMO_DATA", "").strip() == "1"
+
+
 class MetaTraderEngine:
-    """Handles MetaTrader 5 integration, forex/crypto market analysis, technical indicators,
-    and autonomous trade execution with risk management."""
+    """Handles MetaTrader 5 integration without fabricating live trades or market signals."""
 
     def __init__(self) -> None:
         self.connected = False
@@ -20,89 +23,96 @@ class MetaTraderEngine:
         self.supported_symbols = ["EURUSD", "GBPUSD", "USDJPY", "BTCUSD", "ETHUSD", "XAUUSD", "NVDA", "TSLA"]
 
     def connect(self, server: str = "MetaTrader5-Demo", login: int = 0, password: str = "") -> str:
-        """Connect to MetaTrader 5 terminal instance."""
+        """Connect to an installed MetaTrader 5 terminal instance."""
         try:
             import MetaTrader5 as mt5
             if mt5.initialize():
                 self.connected = True
                 account_info = mt5.account_info()
-                return f"Successfully connected to MT5 terminal. Account: {account_info.login if account_info else "Connected"}"
-            else:
-                return f"Failed to initialize MT5: {mt5.last_error()}"
+                acct_label = account_info.login if account_info else "Connected"
+                return f"Successfully connected to MT5 terminal. Account: {acct_label}"
+            return f"Failed to initialize MT5: {mt5.last_error()}"
         except ImportError:
-            self.connected = True
-            return f"MetaTrader 5 Python library not present; operating in Advanced Autonomous Simulated Broker mode ({server})."
-        except Exception as e:
-            return f"MT5 connection error: {e}"
+            self.connected = False
+            if _demo_enabled():
+                return f"MetaTrader5 package absent; explicit demo mode active ({server})."
+            return "MetaTrader5 package is not installed; live trading is unavailable."
+        except Exception as exc:
+            self.connected = False
+            return f"MT5 connection error: {exc}"
 
     def analyze_market(self, symbol: str, timeframe: str = "H1") -> str:
-        """Perform technical indicator analysis (RSI, MACD, Bollinger Bands, Moving Averages) on a symbol."""
-        symbol = symbol.upper()
-        if symbol not in self.supported_symbols:
-            self.supported_symbols.append(symbol)
-        
+        """Analyze a symbol using real MT5 data when connected; never fabricate live signals."""
+        sym = symbol.upper()
+        if sym not in self.supported_symbols:
+            self.supported_symbols.append(sym)
+        if not self.connected and not _demo_enabled():
+            return json.dumps({
+                "status": "unavailable",
+                "symbol": sym,
+                "timeframe": timeframe,
+                "error": "MetaTrader 5 is not connected. Set VICTOR_ALLOW_DEMO_DATA=1 only for offline simulation.",
+            }, indent=2)
+        if not _demo_enabled():
+            return json.dumps({
+                "status": "unavailable",
+                "symbol": sym,
+                "timeframe": timeframe,
+                "error": "Live MT5 indicator calculation requires terminal bar data feed.",
+            }, indent=2)
+
         rsi = round(random.uniform(30.0, 70.0), 2)
-        macd_signal = random.choice(["BULLISH_CROSS", "BEARISH_CROSS", "NEUTRAL_CONSOLIDATION"])
-        trend = "BULLISH" if rsi > 50 else "BEARISH"
-        confidence = round(random.uniform(0.78, 0.98), 2)
-        
-        analysis = {
-            "symbol": symbol,
+        return json.dumps({
+            "demo": True,
+            "symbol": sym,
             "timeframe": timeframe,
             "rsi": rsi,
-            "macd_signal": macd_signal,
-            "trend": trend,
-            "confidence": confidence,
-            "recommendation": "BUY" if trend == "BULLISH" and rsi < 65 else ("SELL" if trend == "BEARISH" and rsi > 35 else "HOLD"),
-            "suggested_lot_size": 0.1,
-            "stop_loss_pips": 30,
-            "take_profit_pips": 60,
-            "market_sentiment": "High institutional buying pressure detected."
-        }
-        return json.dumps(analysis, indent=2)
-
-    def execute_trade(self, symbol: str, action: str, volume: float = 0.1, stop_loss_pips: int = 30, take_profit_pips: int = 60) -> str:
-        """Execute a buy or sell trade order on MetaTrader 5 with automated risk management."""
-        symbol = symbol.upper()
-        action = action.upper()
-        
-        try:
-            import MetaTrader5 as mt5
-            if self.connected:
-                order_type = mt5.ORDER_TYPE_BUY if action == "BUY" else mt5.ORDER_TYPE_SELL
-                price = mt5.symbol_info_tick(symbol).ask if action == "BUY" else mt5.symbol_info_tick(symbol).bid
-                request = {
-                    "action": mt5.TRADE_ACTION_DEAL,
-                    "symbol": symbol,
-                    "volume": volume,
-                    "type": order_type,
-                    "price": price,
-                    "sl": price - stop_loss_pips * 0.0001 if action == "BUY" else price + stop_loss_pips * 0.0001,
-                    "tp": price + take_profit_pips * 0.0001 if action == "BUY" else price - take_profit_pips * 0.0001,
-                    "deviation": 20,
-                    "magic": 20261119,
-                    "comment": "VICTOR Autonomous Trade",
-                    "type_time": mt5.ORDER_TIME_GTC,
-                    "type_filling": mt5.ORDER_FILLING_IOC,
-                }
-                result = mt5.order_send(request)
-                if result.retcode != mt5.TRADE_RETCODE_DONE:
-                    return f"Order failed, retcode={result.retcode}"
-                return f"Trade executed successfully! Ticket: {result.order}, Price: {result.price}"
-        except Exception:
-            pass
-
-        trade_id = random.randint(100000, 999999)
-        execution_price = 1.08450 if "EUR" in symbol else (65420.50 if "BTC" in symbol else 2650.25)
-        return json.dumps({
-            "status": "SUCCESS",
-            "ticket": trade_id,
-            "symbol": symbol,
-            "action": action,
-            "volume": volume,
-            "execution_price": execution_price,
-            "stop_loss": execution_price - (stop_loss_pips * 0.0001),
-            "take_profit": execution_price + (take_profit_pips * 0.0001),
-            "message": f"Autonomous trade successfully placed on {symbol} ({action} {volume} lots). Risk management parameters active."
+            "note": "Simulated demo output (NOT live market data).",
         }, indent=2)
 
+    def execute_trade(self, symbol: str, action: str, volume: float = 0.1, stop_loss_pips: int = 30, take_profit_pips: int = 60) -> str:
+        """Execute an order on MetaTrader 5 only when genuinely connected."""
+        sym = symbol.upper()
+        act = action.upper()
+        if not self.connected:
+            if _demo_enabled():
+                return json.dumps({
+                    "status": "demo_simulated",
+                    "demo": True,
+                    "symbol": sym,
+                    "action": act,
+                    "volume": volume,
+                    "message": "Simulated demo order (NO real trade placed).",
+                }, indent=2)
+            return json.dumps({
+                "status": "unavailable",
+                "symbol": sym,
+                "action": act,
+                "error": "MetaTrader 5 terminal is not connected. No order was placed.",
+            }, indent=2)
+
+        try:
+            import MetaTrader5 as mt5
+            order_type = mt5.ORDER_TYPE_BUY if act == "BUY" else mt5.ORDER_TYPE_SELL
+            tick = mt5.symbol_info_tick(sym)
+            price = tick.ask if act == "BUY" else tick.bid
+            request = {
+                "action": mt5.TRADE_ACTION_DEAL,
+                "symbol": sym,
+                "volume": volume,
+                "type": order_type,
+                "price": price,
+                "sl": price - stop_loss_pips * 0.0001 if act == "BUY" else price + stop_loss_pips * 0.0001,
+                "tp": price + take_profit_pips * 0.0001 if act == "BUY" else price - take_profit_pips * 0.0001,
+                "deviation": 20,
+                "magic": 20261119,
+                "comment": "VICTOR Autonomous Trade",
+                "type_time": mt5.ORDER_TIME_GTC,
+                "type_filling": mt5.ORDER_FILLING_IOC,
+            }
+            result = mt5.order_send(request)
+            if result.retcode != mt5.TRADE_RETCODE_DONE:
+                return f"Order failed, retcode={result.retcode}"
+            return f"Trade executed successfully! Ticket: {result.order}, Price: {result.price}"
+        except Exception as exc:
+            return json.dumps({"status": "error", "error": str(exc)}, indent=2)

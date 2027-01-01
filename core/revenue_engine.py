@@ -217,14 +217,30 @@ class RevenueEngine:
                 cap.release()
             final_writer.release()
 
-            # Mux with ffmpeg or move master file
+            # Mux with ffmpeg (argv list, never shell interpolation) or copy master file
             duration_sec = round(total_frames / max(1, fps), 2)
             ffmpeg_bin = get_ffmpeg_binary()
-            ffmpeg_cmd = (
-                f'"{ffmpeg_bin}" -y -i "{assembled_raw}" -i "{soundtrack_wav}" '
-                f'-c:v copy -c:a aac -shortest "{output_path}" > /dev/null 2>&1'
-            )
-            ret_code = os.system(ffmpeg_cmd)
+            import subprocess
+            ret_code = -1
+            try:
+                proc = subprocess.run(
+                    [
+                        ffmpeg_bin, "-y",
+                        "-i", assembled_raw,
+                        "-i", soundtrack_wav,
+                        "-c:v", "copy",
+                        "-c:a", "aac",
+                        "-shortest",
+                        output_path,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=120,
+                    shell=False,
+                )
+                ret_code = proc.returncode
+            except Exception:
+                ret_code = -1
             if ret_code != 0 or not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
                 # If ffmpeg muxing is unavailable, ensure the mp4 is saved directly
                 import shutil

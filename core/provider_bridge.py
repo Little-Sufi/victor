@@ -417,11 +417,15 @@ class TextProviderBridge:
             max_steps = int(os.getenv("VICTOR_MAX_TOOL_STEPS", "50"))
             for _ in range(max_steps):
                 if not self._request_is_current(request):
+                    progress.abort()
                     return progress.visible
                 if self.provider == "openai":
                     message, calls = await self._openai_stream(messages, request, client, progress)
                 else:
                     raise ValueError(f"Unsupported text provider: {self.provider}. VICTOR operates via Gemini API.")
+                if request.cancel.is_set() or not self._request_is_current(request):
+                    progress.abort()
+                    return progress.visible
                 if not calls:
                     result = progress.visible or str(message.get("content") or "")
                     with self._history_lock:
@@ -445,7 +449,9 @@ class TextProviderBridge:
                     tool_message = {"role": "tool", "tool_call_id": call.get("id", ""), "content": result}
                     with self._history_lock:
                         self.history.append(tool_message)
-                    self._append_latest_vision_context()
+                # Append vision context only after ALL tool responses so OpenAI
+                # never rejects a user message between assistant.tool_calls and tool replies.
+                self._append_latest_vision_context()
                 messages = self._trimmed_history()
             raise RuntimeError(f"{self.provider.title()} tool loop exceeded its safety limit.")
         except _StreamFailure as exc:
@@ -490,7 +496,9 @@ class TextProviderBridge:
                                      json={"model": self.model, "messages": messages, "tools": self.runtime.openai_tools(),
                                            "tool_choice": "auto", "stream": True}) as response:
                 if response.status_code != 200:
-                    raise RuntimeError(f"OpenAI API error ({response.status_code}): {getattr(response, 'text', '')}")
+                    body = await response.aread()
+                    detail = body.decode("utf-8", errors="replace")[:500]
+                    raise RuntimeError(f"OpenAI API error ({response.status_code}): {detail}")
                 async for line in response.aiter_lines():
                     if request.cancel.is_set() or self.closed:
                         return {"role": "assistant", "content": progress.visible}, []

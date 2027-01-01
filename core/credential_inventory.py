@@ -210,10 +210,17 @@ class CredentialInventoryManager:
 
     def stage_credential(self, env_key: str, value: str) -> dict[str, Any]:
         """Securely writes a credential into .env (0600 permissions) and activates matching MCP server."""
+        import re
+
         clean_key = (env_key or "").strip().upper()
         clean_val = (value or "").strip()
         if not clean_key or not clean_val:
             return {"status": "error", "message": "Both env_key and non-empty value are required."}
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,63}", clean_key):
+            return {"status": "error", "message": f"Invalid environment variable key name: {clean_key}"}
+        if "\n" in clean_val or "\r" in clean_val or "\x00" in clean_val:
+            return {"status": "error", "message": "Credential value cannot contain newline or NUL characters."}
+        escaped_val = clean_val.replace("\\", "\\\\").replace('"', '\\"')
 
         # Update or append line in .env
         lines: list[str] = []
@@ -227,12 +234,12 @@ class CredentialInventoryManager:
             if stripped and not stripped.startswith("#") and "=" in stripped:
                 k, _ = stripped.split("=", 1)
                 if k.strip() == clean_key:
-                    new_lines.append(f'{clean_key}="{clean_val}"')
+                    new_lines.append(f'{clean_key}="{escaped_val}"')
                     updated = True
                     continue
             new_lines.append(ln)
         if not updated:
-            new_lines.append(f'{clean_key}="{clean_val}"')
+            new_lines.append(f'{clean_key}="{escaped_val}"')
 
         self.env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
         if os.name != "nt":

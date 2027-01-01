@@ -76,7 +76,7 @@ class ProactiveStrategist:
                 "thesis": "Continuous autonomous attack surface reduction and proactive adversary simulation.",
                 "advancement_vectors": [
                     "Run periodic non-intrusive local port and socket audits via Kali Weaponry to detect rogue listening services.",
-                    "Correlate file integrity changes in critical directories (/etc, /home/amkc/.config) using SQLite memory graph.",
+                    "Correlate file integrity changes in critical directories (/etc, ~/.config) using SQLite memory graph.",
                     "Generate scheduled threat intelligence executive briefs comparing host software packages with known CVE databases.",
                 ],
                 "ideological_model": "Asymmetric Proactive Defense & Automated Threat Vector Hardening",

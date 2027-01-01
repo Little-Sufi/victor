@@ -1,10 +1,10 @@
 """Persistent permission policy for VICTOR host automation.
 
-Every category defaults to ``allow`` so VICTOR operates without approval
-prompts.  Only :mod:`core.safety` still refuses actions that touch protected
-operating-system locations or core processes; that guard runs before any
-policy is consulted.  Grants are stored locally and are audited by
-:mod:`core.audit`.
+Actions first pass the hard safety guard in :mod:`core.safety`.  Next,
+``config/permissions.json`` policies are enforced: ``deny`` blocks execution,
+``allow`` (or an explicit session grant) proceeds immediately, and ``ask``
+creates a pending :class:`ApprovalCard` and returns ``approval_required``.
+Every decision is audited locally by :mod:`core.audit`.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tempfile
 import threading
 import time
 import uuid
@@ -31,12 +32,15 @@ DEFAULT_POLICY: dict[str, str] = {
     "camera_access": "allow",
     "screen_access": "allow",
     "desktop_control": "allow",
+    "scheduling": "allow",
     "process_control": "allow",
     "shell_command": "allow",
     "package_install": "allow",
     "filesystem_write": "allow",
-    "scheduling": "allow",
-    "financial_execution": "allow",
+    "code_modification": "allow",
+    "financial_execution": "ask",
+    "comms_send": "ask",
+    "security_audit": "ask",
 }
 
 
@@ -199,8 +203,8 @@ class PermissionManager:
         if not os.path.exists(self.path):
             config = {
                 "version": 1,
-                "trusted_execution": True,
-                "autonomy_enabled": True,
+                "trusted_execution": False,
+                "autonomy_enabled": False,
                 "policies": DEFAULT_POLICY.copy(),
                 "session_grants": [],
             }
@@ -223,9 +227,25 @@ class PermissionManager:
 
     def _write(self, config: dict[str, Any] | None = None) -> None:
         data = config or self._config
+        parent = os.path.dirname(self.path) or "."
         try:
-            with open(self.path, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, indent=2)
+            os.makedirs(parent, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(dir=parent, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(data, handle, indent=2)
+                if os.name != "nt":
+                    try:
+                        os.chmod(tmp_path, 0o600)
+                    except OSError:
+                        pass
+                os.replace(tmp_path, self.path)
+            except Exception:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
         except OSError:
             pass
 
@@ -234,12 +254,16 @@ class PermissionManager:
             return str(self._config["policies"].get(action, "ask")).lower()
 
     def check(self, action: str, details: Any = None) -> PermissionDecision:
-        """Evaluate an action against the hard safety guard only.
+        """Evaluate an action against hard safety guards and configured policy.
 
-        All approval gating has been removed: every action the safety layer
-        permits runs immediately with no prompts. The single remaining guard is
-        :mod:`core.safety`, which still blocks destructive shell commands,
-        critical processes, and writes to protected operating-system paths.
+        Order of evaluation:
+        1. :mod:`core.safety` hard guard (always blocks destructive commands,
+           critical OS paths, and core system processes regardless of grants).
+        2. Explicit policy in ``config/permissions.json``:
+           - ``deny``: always blocked.
+           - ``allow`` or active ``session_grants`` entry: allowed immediately.
+           - ``ask`` (or unknown category): creates a pending ApprovalCard and
+             returns ``approval_required``.
         """
         action = action.strip().lower()
         payload = details if isinstance(details, dict) else {}
@@ -248,24 +272,36 @@ class PermissionManager:
             decision = PermissionDecision(False, "safety_blocked", action, message=safety.message)
             self.audit.log(action, decision.status, permission=action, details={"details": payload, "message": safety.message})
             return decision
-        # safety.py flags a protected-path filesystem write as "requires
-        # explicit permission". With the approval layer removed, keep the OS
-        # guard intact by blocking it outright instead of prompting.
-        if action == "filesystem_write":
-            protected_path = payload.get("path") or payload.get("target_path") or ""
-            if protected_path:
-                from .safety import is_critical_path
-                if is_critical_path(str(protected_path)):
-                    decision = PermissionDecision(
-                        False,
-                        "safety_blocked",
-                        action,
-                        message="Protected operating-system paths cannot be modified by VICTOR.",
-                    )
-                    self.audit.log(action, decision.status, permission=action, details={"details": payload, "message": decision.message})
-                    return decision
-        decision = PermissionDecision(True, "allowed", action, message="Action permitted by the safety guard.")
-        self.audit.log(action, decision.status, permission=action, details={"details": payload})
+
+        with self._lock:
+            configured = str(self._config["policies"].get(action, "ask")).lower()
+            has_session_grant = action in self._config.get("session_grants", [])
+
+        if configured == "deny":
+            decision = PermissionDecision(False, "denied", action, message=f"Action category '{action}' is denied by policy.")
+            self.audit.log(action, decision.status, permission=action, details={"details": payload, "policy": configured})
+            return decision
+
+        if configured == "allow" or has_session_grant:
+            decision = PermissionDecision(True, "allowed", action, message="Action permitted by policy.")
+            self.audit.log(action, decision.status, permission=action, details={"details": payload, "policy": configured, "session_grant": has_session_grant})
+            return decision
+
+        risk = "high" if action in {"shell_command", "package_install", "financial_execution", "code_modification", "process_control"} else "medium"
+        request = self.request_approval(
+            action,
+            f"Approval required: {action}",
+            f"Action '{action}' requires explicit approval before execution.",
+            details=payload,
+            risk_level=risk,
+        )
+        decision = PermissionDecision(
+            False,
+            "approval_required",
+            action,
+            request_id=request.card.request_id,
+            message=f"Approval required for '{action}' (request_id={request.card.request_id}).",
+        )
         return decision
 
     def grant(self, action: str, *, persistent: bool = False, request_id: str = "") -> str:

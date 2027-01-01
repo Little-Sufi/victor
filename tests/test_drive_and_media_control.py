@@ -83,7 +83,7 @@ def test_agent_drive_and_file_search_tools():
 
 def test_agent_open_file_tracking():
     agent = VictorLiveAgent(initialize_client=False)
-    test_file = Path("/home/amkc/victor/main.py")
+    test_file = Path(__file__).resolve().parent.parent / "main.py"
     assert test_file.exists()
 
     with patch("subprocess.Popen") as mock_popen, patch("os.startfile", create=True):

@@ -74,20 +74,38 @@ class VictorMobilePcLinkState:
                 "pairing_code": self.pairing_code,
                 "devices": self.devices,
             }, indent=2), encoding="utf-8")
+            if os.name != "nt":
+                try:
+                    os.chmod(self.config_path, 0o600)
+                except OSError:
+                    pass
         except Exception:
             pass
 
     def regenerate_code(self) -> str:
         with self._lock:
             self.pairing_code = f"{secrets.randbelow(900000) + 100000}"
+            self._failed_pair_attempts = 0
+            self._pair_lockout_until = 0.0
             self._save()
             return self.pairing_code
 
     def pair_device(self, code: str, device_name: str, device_id: str, account_email: str = "") -> Optional[Dict[str, Any]]:
         clean = str(code or "").strip()
+        now = time.time()
         with self._lock:
-            if not clean or not hmac.compare_digest(clean, self.pairing_code):
+            lockout_until = getattr(self, "_pair_lockout_until", 0.0)
+            if now < lockout_until:
                 return None
+            if not clean or not hmac.compare_digest(clean, self.pairing_code):
+                fails = getattr(self, "_failed_pair_attempts", 0) + 1
+                self._failed_pair_attempts = fails
+                if fails >= 5:
+                    self._pair_lockout_until = now + 60.0
+                    self._failed_pair_attempts = 0
+                return None
+            self._failed_pair_attempts = 0
+            self._pair_lockout_until = 0.0
             token = secrets.token_hex(24)
             dev_id = device_id.strip() or f"android_{secrets.token_hex(4)}"
             entry = {
@@ -95,8 +113,8 @@ class VictorMobilePcLinkState:
                 "device_name": device_name.strip() or "Android VICTOR",
                 "account_email": account_email.strip().lower(),
                 "token": token,
-                "paired_at": time.time(),
-                "last_seen": time.time(),
+                "paired_at": now,
+                "last_seen": now,
             }
             self.devices[token] = entry
             self._save()
@@ -107,11 +125,15 @@ class VictorMobilePcLinkState:
         with self._lock:
             dev = self.devices.get(clean)
             if dev:
-                dev["last_seen"] = time.time()
+                now = time.time()
+                prev = float(dev.get("last_seen", 0.0))
+                dev["last_seen"] = now
+                if now - prev >= 60.0:
+                    self._save()
             return dev
 
     def append_message(self, role: str, source: str, text: str) -> Dict[str, Any]:
-        item = {"id": f"msg_{int(time.time()*1000)}", "role": role, "source": source, "text": text, "ts": time.time()}
+        item = {"id": f"msg_{int(time.time()*1000)}_{secrets.token_hex(2)}", "role": role, "source": source, "text": text, "ts": time.time()}
         with self._lock:
             self.messages.append(item)
             if len(self.messages) > 200:
@@ -152,16 +174,16 @@ class _LinkHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 class VictorMobilePcLinkServer:
-    """Runs persistent HTTP/JSON relay server on 0.0.0.0:8775 for Mobile <-> PC VICTOR sync."""
+    """Runs persistent HTTP/JSON relay server on 127.0.0.1:8775 (configurable via VICTOR_PC_LINK_HOST) for Mobile <-> PC VICTOR sync."""
 
     def __init__(
         self,
-        host: str = "0.0.0.0",
+        host: str = "127.0.0.1",
         port: int = 8775,
         state_dir: Optional[Path] = None,
         ai_handler: Optional[Callable[[str], str]] = None,
     ) -> None:
-        self.host = host
+        self.host = os.getenv("VICTOR_PC_LINK_HOST", host)
         self.port = port
         self.state = VictorMobilePcLinkState(state_dir=state_dir)
         self.ai_handler = ai_handler
@@ -186,10 +208,11 @@ class VictorMobilePcLinkServer:
                     return str(res["reply"])
         except Exception:
             pass
-        return json.dumps({"pc_telemetry": get_full_pc_telemetry(), "note": "Local AI model offline; direct PC shell & telemetry ready."}, indent=2)
+        return json.dumps({"pc_telemetry": get_full_pc_telemetry(), "note": "Local AI model offline; telemetry ready."}, indent=2)
 
     def start(self) -> None:
         parent = self
+        max_body_bytes = 1024 * 1024
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def _send(self, code: int, body: Dict[str, Any]) -> None:
@@ -197,17 +220,26 @@ class VictorMobilePcLinkServer:
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Access-Control-Allow-Origin", "*")
+                allowed_origin = os.getenv("VICTOR_PC_LINK_ORIGIN", "")
+                if allowed_origin:
+                    self.send_header("Access-Control-Allow-Origin", allowed_origin)
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Victor-Token")
                 self.end_headers()
                 self.wfile.write(raw)
 
             def _read_json(self) -> Dict[str, Any]:
-                n = int(self.headers.get("Content-Length", 0) or 0)
-                if n <= 0:
+                try:
+                    n = int(self.headers.get("Content-Length", 0) or 0)
+                except ValueError:
+                    return {}
+                if n <= 0 or n > max_body_bytes:
                     return {}
                 raw = self.rfile.read(n).decode("utf-8", errors="replace")
-                return json.loads(raw) if raw.strip() else {}
+                try:
+                    parsed = json.loads(raw) if raw.strip() else {}
+                    return parsed if isinstance(parsed, dict) else {}
+                except json.JSONDecodeError:
+                    return {}
 
             def _require_auth(self) -> Optional[Dict[str, Any]]:
                 tok = self.headers.get("X-Victor-Token", "")
@@ -219,7 +251,9 @@ class VictorMobilePcLinkServer:
 
             def do_OPTIONS(self):
                 self.send_response(204)
-                self.send_header("Access-Control-Allow-Origin", "*")
+                allowed_origin = os.getenv("VICTOR_PC_LINK_ORIGIN", "")
+                if allowed_origin:
+                    self.send_header("Access-Control-Allow-Origin", allowed_origin)
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Victor-Token")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.end_headers()
@@ -361,3 +395,6 @@ class VictorMobilePcLinkServer:
             self._server.shutdown()
             self._server.server_close()
             self._server = None
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        self._thread = None

@@ -51,6 +51,7 @@ def resolve_voice_profile(name: str) -> tuple[str, dict[str, Any]]:
         "alpha_male": "optimus_prime",
         "commander": "optimus_prime",
         "victor": "Victor",
+        "butler": "Victor",
     }
     key = aliases.get(key, key)
     return key, VOICE_PROFILES.get(key, VOICE_PROFILES["optimus_prime"])

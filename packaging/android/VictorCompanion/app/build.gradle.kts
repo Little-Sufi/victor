@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.victor.companion"
+    namespace = "com.victor.assistant"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.victor.companion"
+        applicationId = "com.victor.assistant"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        targetSdk = 34
+        versionCode = 5
+        versionName = "5.0.0"
     }
 
     compileOptions {

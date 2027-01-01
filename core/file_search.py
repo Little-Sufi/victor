@@ -93,9 +93,11 @@ class FileSearchEngine:
 
         # 2. Check standard Linux media directories directly if not already registered
         if not is_windows:
+            import getpass
+            username = os.getenv("USER") or getpass.getuser()
             media_roots = [
-                Path(f"/run/media/{os.getenv('USER', 'amkc')}"),
-                Path(f"/media/{os.getenv('USER', 'amkc')}"),
+                Path(f"/run/media/{username}"),
+                Path(f"/media/{username}"),
                 Path("/mnt"),
             ]
             for mroot in media_roots:
@@ -244,14 +246,15 @@ class FileSearchEngine:
             if not os.path.isdir(root_dir):
                 continue
 
-            find_attempted = False
+            find_succeeded = False
             # Method 1: Fast native POSIX find
             if is_posix and shutil.which("find"):
-                find_attempted = True
                 try:
                     cmd = ["find", root_dir, "-maxdepth", str(max_depth), "-iname", f"*{clean_query}*", "-type", "f"]
                     res = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
-                    if res.returncode == 0 and res.stdout.strip():
+                    if res.returncode == 0:
+                        find_succeeded = True
+                    if res.stdout.strip():
                         for line in res.stdout.strip().splitlines():
                             p_str = line.strip()
                             if not p_str or p_str in seen_paths:
@@ -275,18 +278,22 @@ class FileSearchEngine:
                             if len(results) >= limit:
                                 break
                 except Exception:
-                    find_attempted = False
+                    find_succeeded = False
 
             if len(results) >= limit:
                 break
 
-            # Method 2: Python os.walk fallback (used if find is not available or failed)
-            if not find_attempted and len(results) < limit:
+            # Method 2: Python os.walk fallback (used if find is unavailable, errored, or returned non-zero)
+            if not find_succeeded and len(results) < limit:
                 try:
                     query_lower = clean_query.lower()
+                    base_depth = root_dir.rstrip(os.sep).count(os.sep)
                     for current_root, dirs, files in os.walk(root_dir):
-                        # Filter hidden/system directories
-                        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in {"node_modules", "$RECYCLE.BIN", "System Volume Information"}]
+                        depth = current_root.rstrip(os.sep).count(os.sep) - base_depth
+                        if depth >= max_depth:
+                            dirs[:] = []
+                        else:
+                            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in {"node_modules", "$RECYCLE.BIN", "System Volume Information"}]
                         for f in files:
                             if query_lower in f.lower():
                                 p = Path(current_root) / f
@@ -349,14 +356,16 @@ class FileSearchEngine:
                 return {"status": "error", "message": str(e)}
         else:
             import shutil
+            import sys
             import time
 
-            opener = shutil.which("xdg-open")
+            opener_name = "open" if sys.platform == "darwin" else "xdg-open"
+            opener = shutil.which(opener_name)
             if not opener:
-                return {"status": "error", "message": "xdg-open launcher not available on Linux host."}
+                return {"status": "error", "message": f"{opener_name} launcher not available on host."}
             try:
                 env = dict(os.environ)
-                if "DISPLAY" not in env:
+                if sys.platform != "darwin" and "DISPLAY" not in env and "WAYLAND_DISPLAY" not in env:
                     env["DISPLAY"] = ":0"
                 proc = subprocess.Popen(
                     [opener, clean_path],

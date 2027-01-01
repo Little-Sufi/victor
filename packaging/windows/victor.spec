@@ -2,7 +2,7 @@
 """PyInstaller specification for standalone frozen Windows victor.exe."""
 
 import os
-from PyInstaller.utils.hooks import collect_submodules, collect_data_files
+from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
@@ -25,11 +25,17 @@ hiddenimports = (
     ]
 )
 
-datas = [
-    (os.path.join(ROOT, "interface", "web"), os.path.join("interface", "web")),
-    (os.path.join(ROOT, "config"), "config"),
-    (os.path.join(ROOT, "notes"), "notes"),
-]
+datas = []
+for rel in (
+    os.path.join("interface", "web"),
+    "config",
+    "notes",
+    "services",
+    "skills",
+):
+    full = os.path.join(ROOT, rel)
+    if os.path.exists(full):
+        datas.append((full, rel))
 
 icon_file = os.path.join(ROOT, "interface", "web", "assets", "victor_icon.ico")
 if not os.path.exists(icon_file):

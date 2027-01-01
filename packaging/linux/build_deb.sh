@@ -12,7 +12,7 @@ OUT_DEB="$OUT_DIR/victor_${VERSION}_${ARCH}.deb"
 rm -rf "$BUILD_ROOT"
 mkdir -p "$OUT_DIR" "$BUILD_ROOT/DEBIAN" "$BUILD_ROOT/opt/victor" "$BUILD_ROOT/usr/local/bin" "$BUILD_ROOT/usr/share/applications" "$BUILD_ROOT/usr/share/icons/hicolor/512x512/apps"
 
-for item in main.py requirements.txt requirements-voice.txt core interface skills config scripts; do
+for item in main.py requirements.txt requirements-voice.txt core interface services skills config scripts; do
     if [ -e "$ROOT_DIR/$item" ]; then
         cp -r "$ROOT_DIR/$item" "$BUILD_ROOT/opt/victor/"
     fi
@@ -35,7 +35,10 @@ exec "$PY" "$APP_ROOT/main.py" "$@"
 EOF
 chmod 755 "$BUILD_ROOT/usr/local/bin/victor"
 
-install -m 644 "$ROOT_DIR/interface/web/assets/victor_icon.png" "$BUILD_ROOT/usr/share/icons/hicolor/512x512/apps/victor.png"
+if [ -f "$ROOT_DIR/interface/web/assets/victor_icon.png" ]; then
+    install -m 644 "$ROOT_DIR/interface/web/assets/victor_icon.png" "$BUILD_ROOT/usr/share/icons/hicolor/512x512/apps/victor.png"
+fi
+
 cat > "$BUILD_ROOT/usr/share/applications/victor-ai.desktop" << 'EOF'
 [Desktop Entry]
 Name=VICTOR AI
@@ -45,6 +48,7 @@ Icon=victor
 Terminal=false
 Type=Application
 Categories=Utility;Development;Security;
+StartupWMClass=victor
 EOF
 
 cat > "$BUILD_ROOT/DEBIAN/control" << EOF
@@ -55,10 +59,10 @@ Priority: optional
 Architecture: ${ARCH}
 Provides: victor
 Depends: python3 (>= 3.10), python3-venv, python3-pip
-Maintainer: Amar Sufiyan KC <assuamar7@gmail.com>
+Maintainer: Little-Sufi
 Description: VICTOR - Virtual Intelligence Created to Outsmart Reality
- Borderless autonomous desktop AI, full OS controller, cyber operations
- assistant, and paired mobile relay hub.
+ Borderless autonomous desktop AI companion, cross-platform controller,
+ defensive security assistant, and multi-domain skill hub.
 EOF
 
 cat > "$BUILD_ROOT/DEBIAN/postinst" << 'EOF'

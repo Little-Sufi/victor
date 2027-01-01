@@ -109,12 +109,24 @@ class LocalAutonomousEngine:
         cwd: str | None = None,
         timeout: int = 45,
     ) -> dict[str, Any]:
-        """Execute a verification command, capture stdout/stderr, and write an immutable Verification Artifact."""
+        """Execute a validated verification command (shell=False) and save a Verification Artifact."""
+        import shlex
+        from core.audit import AuditLogger
+        from core.safety import validate_command
+
         work_dir = Path(cwd).expanduser().resolve() if cwd else self.project_root
+        safety = validate_command(command)
+        audit = AuditLogger()
+        if not safety.allowed:
+            audit.log("verify_and_record_artifact", "safety_blocked", details={"title": title, "command": command, "reason": safety.message})
+            return {"ok": False, "passed": False, "exit_code": -1, "stdout": "", "stderr": safety.message, "command": command, "cwd": str(work_dir)}
         try:
+            argv = shlex.split(command)
+            if not argv:
+                return {"ok": False, "passed": False, "exit_code": -1, "stdout": "", "stderr": "Empty command.", "command": command, "cwd": str(work_dir)}
             proc = subprocess.run(
-                command,
-                shell=True,
+                argv,
+                shell=False,
                 capture_output=True,
                 text=True,
                 cwd=str(work_dir),
@@ -128,6 +140,7 @@ class LocalAutonomousEngine:
             passed, stdout, stderr, rc = False, "", f"Verification timed out ({timeout}s)", -1
         except Exception as exc:
             passed, stdout, stderr, rc = False, "", str(exc), -1
+        audit.log("verify_and_record_artifact", "passed" if passed else "failed", details={"title": title, "command": command, "exit_code": rc})
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in title.lower())[:36] or "verify"

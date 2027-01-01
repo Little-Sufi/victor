@@ -38,6 +38,10 @@ class FastDaemonIPCServer:
         try:
             if not IS_WINDOWS:
                 server = await asyncio.start_unix_server(self._handle_client, path=SOCKET_PATH)
+                try:
+                    os.chmod(SOCKET_PATH, 0o600)
+                except OSError:
+                    pass
                 print(f"[NativeIPC] Listening on high-speed socket {SOCKET_PATH}")
                 async with server:
                     await server.serve_forever()
@@ -88,14 +92,27 @@ def send_ipc_command(action: str, params: dict[str, Any] | None = None, timeout:
         return {"status": "offline", "message": "VICTOR daemon is not running."}
 
     import socket
+    max_response_bytes = 16 * 1024 * 1024
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(timeout)
     try:
         client.connect(SOCKET_PATH)
         payload = json.dumps({"action": action, "params": params or {}}).encode("utf-8") + b"\n"
         client.sendall(payload)
-        resp = client.recv(65536)
-        return json.loads(resp.decode("utf-8").strip())
+        chunks: list[bytes] = []
+        total = 0
+        while total < max_response_bytes:
+            chunk = client.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if b"\n" in chunk:
+                break
+        if total >= max_response_bytes:
+            return {"status": "error", "message": "IPC response exceeded maximum size (16MB)."}
+        raw = b"".join(chunks).split(b"\n", 1)[0]
+        return json.loads(raw.decode("utf-8").strip())
     except Exception as e:
         return {"status": "error", "message": f"IPC error: {e}"}
     finally:

@@ -35,14 +35,11 @@
       "args": [
         "-y",
         "@modelcontextprotocol/server-filesystem",
-        "/home/amkc",
-        "/run/media/amkc/DATA",
-        "/run/media/amkc/GAMES",
-        "/tmp"
+        "."
       ],
       "transport": "stdio",
-      "description": "Direct MCP file system read/write/edit access across all host drives and storage mounts",
-      "enabled": true
+      "description": "Direct MCP file system access scoped to workspace root",
+      "enabled": false
     },
     "sqlite": {
       "command": "{python}",
@@ -52,7 +49,7 @@
       ],
       "transport": "stdio",
       "description": "Direct MCP relational query engine for sqlite databases",
-      "enabled": true
+      "enabled": false
     },
     "memory": {
       "command": "npx",
@@ -62,7 +59,7 @@
       ],
       "transport": "stdio",
       "description": "MCP graph-based persistent associative knowledge memory",
-      "enabled": true
+      "enabled": false
     },
     "gdrive": {
       "command": "npx",
@@ -72,13 +69,13 @@
       ],
       "transport": "stdio",
       "description": "MCP Google Drive file search, read, write, and export",
-      "enabled": true
+      "enabled": false
     },
     "phone-aster": {
       "url": "http://127.0.0.1:8080/mcp",
       "transport": "sse",
       "description": "Aster Android MCP server for SMS, notifications, calls, sensors & app control",
-      "enabled": true
+      "enabled": false
     },
     "github": {
       "command": "npx",
@@ -91,7 +88,7 @@
       },
       "transport": "stdio",
       "description": "MCP GitHub repository, issue, and pull request integration (Requires GITHUB_PERSONAL_ACCESS_TOKEN)",
-      "enabled": true
+      "enabled": false
     },
     "brave-search": {
       "command": "npx",

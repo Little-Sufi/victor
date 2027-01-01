@@ -21,8 +21,8 @@ from typing import Any
 def _safe_pyautogui():
     try:
         import pyautogui
-        pyautogui.FAILSAFE = False
-        pyautogui.PAUSE = 0.02
+        pyautogui.FAILSAFE = True
+        pyautogui.PAUSE = 0.005
         return pyautogui
     except Exception:
         return None
@@ -47,7 +47,7 @@ def scale_coordinates(
     coordinate_type: str = "auto",
     screen_size: tuple[int, int] | None = None,
 ) -> tuple[int, int]:
-    """Maps normalized [0..1], 1000-scale, or pixel coordinates into clamped display pixels."""
+    """Maps normalized [0..1], explicit 1000-scale, or pixel coordinates into clamped display pixels."""
     screen_w, screen_h = screen_size or get_screen_size()
     try:
         xv = float(x)
@@ -56,10 +56,10 @@ def scale_coordinates(
         return screen_w // 2, screen_h // 2
 
     ctype = (coordinate_type or "auto").strip().lower()
-    if ctype == "1000" or (ctype == "auto" and (xv > screen_w or yv > screen_h) and xv <= 1000.0 and yv <= 1000.0):
+    if ctype == "1000":
         tx = int(round((xv / 1000.0) * screen_w))
         ty = int(round((yv / 1000.0) * screen_h))
-    elif ctype == "normalized" or (0.0 <= xv <= 1.0 and 0.0 <= yv <= 1.0):
+    elif ctype == "normalized" or (ctype == "auto" and 0.0 <= xv <= 1.0 and 0.0 <= yv <= 1.0):
         tx = int(round(xv * screen_w))
         ty = int(round(yv * screen_h))
     else:
@@ -127,9 +127,10 @@ def _xdotool_position() -> tuple[int, int] | None:
 class PrecisionInputEngine:
     """High-precision deterministic mouse, keyboard, and UI macro orchestration engine."""
 
-    def __init__(self, bezier_easing: bool = True, default_duration: float = 0.16) -> None:
+    def __init__(self, bezier_easing: bool = True, default_duration: float = 0.02) -> None:
         self.bezier_easing = bezier_easing
         self.default_duration = default_duration
+        self.default_settle = 0.01
 
     def get_pointer_position(self) -> tuple[int, int]:
         if os.name != "nt" and shutil.which("xdotool"):
@@ -144,6 +145,14 @@ class PrecisionInputEngine:
             except Exception:
                 pass
         return 0, 0
+
+    def set_action_speed(self, speed: str) -> dict[str, float]:
+        from core.input_arbiter import ACTION_SPEED_PROFILES
+        key = (speed or "fast").strip().lower()
+        profile = ACTION_SPEED_PROFILES.get(key, ACTION_SPEED_PROFILES["fast"])
+        self.default_duration = profile["move_duration"]
+        self.default_settle = profile["settle_seconds"]
+        return dict(profile)
 
     def smooth_move(
         self,
@@ -163,7 +172,6 @@ class PrecisionInputEngine:
                 subprocess.run(["xdotool", "mousemove", "--sync", str(tx), str(ty)], timeout=3, check=False)
                 actual = _xdotool_position()
                 if actual and (abs(actual[0] - tx) > 4 or abs(actual[1] - ty) > 4):
-                    # Single compensatory sync correction if compositor scaled offset
                     subprocess.run(["xdotool", "mousemove", "--sync", str(tx), str(ty)], timeout=3, check=False)
                     actual = _xdotool_position()
                 vx, vy = actual if actual else (tx, ty)
@@ -187,10 +195,13 @@ class PrecisionInputEngine:
                 if self.bezier_easing and dur > 0.02 and not _is_wayland():
                     start = self.get_pointer_position()
                     pts = compute_bezier_trajectory(start, (tx, ty), steps=12)
-                    sleep_step = dur / len(pts)
-                    for px, py in pts:
+                    n = len(pts)
+                    # Ease-in-out timing curve (slow start/end, brisk middle)
+                    weights = [1.0 - 0.65 * math.sin(math.pi * (i + 0.5) / max(1, n)) for i in range(n)]
+                    total_w = sum(weights) or 1.0
+                    for (px, py), w in zip(pts, weights):
                         pag.moveTo(px, py)
-                        time.sleep(sleep_step)
+                        time.sleep(dur * (w / total_w))
                 else:
                     pag.moveTo(tx, ty, duration=0.0 if _is_wayland() else dur)
                 return {"status": "success", "x": tx, "y": ty, "driver": "pyautogui_bezier"}
@@ -213,13 +224,16 @@ class PrecisionInputEngine:
         button: str = "left",
         clicks: int = 1,
         coordinate_type: str = "auto",
-        settle_seconds: float = 0.05,
+        settle_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Moves cleanly to target, waits for hover settle, and dispatches verified click."""
         move_res = self.smooth_move(x, y, coordinate_type=coordinate_type)
+        if move_res.get("status") not in {"success"}:
+            return {"status": move_res.get("status", "error"), "message": move_res.get("message", "Move failed; click aborted."), "x": move_res.get("x", 0), "y": move_res.get("y", 0)}
         tx, ty = move_res.get("x", 0), move_res.get("y", 0)
         btn = button.lower() if button.lower() in {"left", "right", "middle"} else "left"
-        time.sleep(max(0.0, settle_seconds))
+        settle = getattr(self, "default_settle", 0.05) if settle_seconds is None else settle_seconds
+        time.sleep(max(0.0, settle))
 
         if move_res.get("driver", "").startswith("xdotool") and shutil.which("xdotool"):
             btn_code = "1" if btn == "left" else ("3" if btn == "right" else "2")
@@ -246,6 +260,20 @@ class PrecisionInputEngine:
                 pass
 
         return {"status": "error", "message": move_res.get("message", "Click dispatch failed")}
+
+    _XDOTOOL_KEY_MAP: dict[str, str] = {
+        "enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escape",
+        "tab": "Tab", "space": "space", "backspace": "BackSpace", "delete": "Delete",
+        "del": "Delete", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+        "home": "Home", "end": "End", "pageup": "Prior", "pagedown": "Next",
+        "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "shift": "shift",
+        "win": "Super_L", "super": "Super_L", "cmd": "Super_L",
+    }
+
+    @classmethod
+    def _map_xdotool_key(cls, key: str) -> str:
+        low = key.strip().lower()
+        return cls._XDOTOOL_KEY_MAP.get(low, key.strip())
 
     def execute_ui_sequence(self, steps: list[dict[str, Any]]) -> dict[str, Any]:
         """Executes a deterministic multi-step mouse & keyboard workflow atomically.
@@ -293,7 +321,7 @@ class PrecisionInputEngine:
                             pag.press("enter")
                         results.append({"step": idx, "action": action, "chars": len(text), "status": "success"})
                     elif os.name != "nt" and shutil.which("xdotool"):
-                        subprocess.run(["xdotool", "type", "--delay", "10", text], timeout=5, check=False)
+                        subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "10", "--", text], timeout=5, check=False)
                         if step.get("press_enter"):
                             subprocess.run(["xdotool", "key", "Return"], timeout=2, check=False)
                         results.append({"step": idx, "action": action, "chars": len(text), "status": "success", "driver": "xdotool"})
@@ -306,7 +334,8 @@ class PrecisionInputEngine:
                         pag.hotkey(*parts)
                         results.append({"step": idx, "action": action, "keys": parts, "status": "success"})
                     elif os.name != "nt" and shutil.which("xdotool") and parts:
-                        subprocess.run(["xdotool", "key", "+".join(parts)], timeout=2, check=False)
+                        mapped = [self._map_xdotool_key(k) for k in parts]
+                        subprocess.run(["xdotool", "key", "+".join(mapped)], timeout=2, check=False)
                         results.append({"step": idx, "action": action, "keys": parts, "status": "success", "driver": "xdotool"})
                     else:
                         results.append({"step": idx, "action": action, "status": "unavailable"})
@@ -316,7 +345,7 @@ class PrecisionInputEngine:
                         pag.press(k)
                         results.append({"step": idx, "action": action, "key": k, "status": "success"})
                     elif os.name != "nt" and shutil.which("xdotool"):
-                        subprocess.run(["xdotool", "key", k], timeout=2, check=False)
+                        subprocess.run(["xdotool", "key", self._map_xdotool_key(k)], timeout=2, check=False)
                         results.append({"step": idx, "action": action, "key": k, "status": "success", "driver": "xdotool"})
                     else:
                         results.append({"step": idx, "action": action, "status": "unavailable"})
@@ -325,6 +354,11 @@ class PrecisionInputEngine:
                     if pag is not None:
                         pag.scroll(amount)
                         results.append({"step": idx, "action": action, "amount": amount, "status": "success"})
+                    elif os.name != "nt" and shutil.which("xdotool"):
+                        btn = "4" if amount > 0 else "5"
+                        repeat = max(1, min(30, abs(amount)))
+                        subprocess.run(["xdotool", "click", "--repeat", str(repeat), btn], timeout=3, check=False)
+                        results.append({"step": idx, "action": action, "amount": amount, "status": "success", "driver": "xdotool"})
                     else:
                         results.append({"step": idx, "action": action, "status": "unavailable"})
                 elif action == "wait":

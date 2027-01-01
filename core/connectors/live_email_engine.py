@@ -178,8 +178,9 @@ class LiveEmailEngine:
         try:
             mail = self._open_imap()
             mail.select(folder, readonly=True)
-            # Search subject or from
-            clean_query = query.replace('"', '\\"')
+            # Search subject or from (strip CRLF/NUL to prevent IMAP command injection)
+            clean_query = query.replace("\r", " ").replace("\n", " ").replace("\x00", "")
+            clean_query = clean_query.replace("\\", "\\\\").replace('"', '\\"')
             criteria = f'(OR (SUBJECT "{clean_query}") (FROM "{clean_query}"))'
             status, response = mail.search(None, criteria)
             if status != "OK" or not response[0]:

@@ -10,12 +10,15 @@
     "camera_access": "allow",
     "screen_access": "allow",
     "desktop_control": "allow",
+    "scheduling": "allow",
     "process_control": "allow",
     "shell_command": "allow",
     "package_install": "allow",
     "filesystem_write": "allow",
-    "scheduling": "allow",
-    "financial_execution": "allow"
+    "code_modification": "allow",
+    "financial_execution": "ask",
+    "comms_send": "ask",
+    "security_audit": "ask"
   },
   "session_grants": []
 }

@@ -30,12 +30,14 @@ class TelegramGatewayDaemon:
         agent: Any = None,
     ) -> None:
         self.token = token or os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-        env_chats = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").strip()
-        self.allowed_chat_ids = allowed_chat_ids or (
-            [int(cid.strip()) for cid in env_chats.split(",") if cid.strip().isdigit()]
-            if env_chats
-            else []
+        env_chats = (
+            os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").strip()
+            or os.getenv("TELEGRAM_CHAT_ID", "").strip()
         )
+        parsed_chats = [
+            int(cid.strip()) for cid in env_chats.split(",") if cid.strip().lstrip("-").isdigit()
+        ] if env_chats else []
+        self.allowed_chat_ids = list(allowed_chat_ids) if allowed_chat_ids is not None else parsed_chats
         self.permission_manager = permission_manager or PermissionManager()
         self.agent = agent
         self.base_url = f"https://api.telegram.org/bot{self.token}" if self.token else ""
@@ -46,10 +48,10 @@ class TelegramGatewayDaemon:
         # Register callback for automatic approval card notifications
         self.permission_manager.register_approval_listener(self.on_approval_card_created)
 
-    def is_authorized(self, chat_id: int) -> bool:
-        if not self.allowed_chat_ids:
-            return True  # If no chat IDs specified, allow first connection or sandbox
-        return chat_id in self.allowed_chat_ids
+    def is_authorized(self, chat_id: int | None) -> bool:
+        if chat_id is None or not self.allowed_chat_ids:
+            return False  # Fail closed when no authorized chat IDs are configured
+        return int(chat_id) in self.allowed_chat_ids
 
     def on_approval_card_created(self, card: ApprovalCard) -> None:
         """Callback invoked when PermissionManager creates a human approval card."""
@@ -164,14 +166,6 @@ class TelegramGatewayDaemon:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    async def send_notification(self, text: str, parse_mode: str = "Markdown") -> None:
-        """Broadcasts a notification message to all configured admin chat IDs."""
-        for cid in self.allowed_chat_ids:
-            try:
-                await self.send_message(chat_id=cid, text=text, parse_mode=parse_mode)
-            except Exception as e:
-                print(f"[TelegramGateway] Notification dispatch error to {cid}: {e}")
-
     async def handle_callback_query(self, query: dict[str, Any]) -> None:
         """Handle inline button presses for Approval Cards."""
         query_id = query.get("id")
@@ -246,13 +240,11 @@ class TelegramGatewayDaemon:
                 return
 
             if text == "/revenue":
-                from core.revenue_engine import RevenueEngine
-                rev = RevenueEngine()
                 summary = (
                     "💰 *VICTOR Revenue Operations Summary*:\n"
                     "• Ad Spend: 7-day ROAS audit active\n"
                     "• Stripe Invoices: Overdue chaser armed\n"
-                    "• Client Scout: Monitoring Upwork / GitHub deals\n"
+                    "• Client Scout: Disabled/manual mode\n"
                     "• Shorts Studio: Vertical 9:16 pipeline ready"
                 )
                 await self.send_message(chat_id, summary)
@@ -277,17 +269,13 @@ class TelegramGatewayDaemon:
                 await self.send_message(chat_id, f"⚙️ Received: '{text}'. VICTOR dispatched.")
             return
 
-        # Handle Voice Notes
+        # Handle Voice Notes (do not fabricate transcripts or auto-execute goals)
         voice = message.get("voice")
         if voice:
-            file_id = voice.get("file_id")
-            await self.send_message(chat_id, "🎤 Transcribing voice note...")
-            # Simulation/Transcription stub for voice note
-            transcribed = "Execute routine system audit and verify revenue pipelines."
-            await self.send_message(chat_id, f"🗣️ *Voice Transcribed*: \"{transcribed}\"\n\n⚙️ Executing...")
-            if self.agent and hasattr(self.agent, "execute_autonomous_goal"):
-                res = await self.agent.execute_autonomous_goal(transcribed)
-                await self.send_message(chat_id, f"✅ *Completed*:\n{res}")
+            await self.send_message(
+                chat_id,
+                "🎤 Voice-note transcription is not yet configured on Telegram. Please send your command as text.",
+            )
 
     async def _poll_updates(self) -> None:
         """Main long-polling event loop for Telegram updates."""

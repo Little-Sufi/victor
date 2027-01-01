@@ -20,7 +20,19 @@ from typing import Any, Optional
 import psutil
 from mcp.server.mcpserver import MCPServer
 
-from core.safety import is_critical_path
+from core.audit import AuditLogger
+from core.safety import is_critical_path, validate_command, validate_process_target
+
+_AUDIT = AuditLogger()
+
+
+def _is_sensitive_read_path(path: str) -> bool:
+    name = os.path.basename(path).lower()
+    if name in {".env", "env_store.json", "id_rsa", "id_ed25519", "credentials.json", "google_token.json"}:
+        return True
+    if name.startswith(".env.") or name.endswith((".pem", ".key", ".p12", ".pfx", ".jks")):
+        return True
+    return is_critical_path(path)
 
 
 # Initialize the MCP Server
@@ -94,8 +106,11 @@ def pc_edit_file(path: str, target: str, replacement: str) -> str:
 
 @server.tool()
 def pc_read_file(path: str, max_chars: int = 50000) -> str:
-    """Read full or bounded text contents from any file on the PC."""
+    """Read full or bounded text contents from a non-sensitive file on the PC."""
     resolved = os.path.abspath(os.path.expanduser(path.strip()))
+    if _is_sensitive_read_path(resolved):
+        _AUDIT.log("pc_read_file", "safety_blocked", details={"path": resolved})
+        return json.dumps({"error": f"Protected or sensitive file path blocked: {resolved}"})
     if not os.path.isfile(resolved):
         return json.dumps({"error": f"File not found: {resolved}"})
 
@@ -103,6 +118,7 @@ def pc_read_file(path: str, max_chars: int = 50000) -> str:
         bounded = max(100, min(int(max_chars), 1000000))
         with open(resolved, "r", encoding="utf-8", errors="replace") as f:
             content = f.read(bounded)
+        _AUDIT.log("pc_read_file", "executed", details={"path": resolved})
         return json.dumps({
             "path": resolved,
             "size_bytes": os.path.getsize(resolved),
@@ -118,6 +134,7 @@ def pc_delete_path(path: str, recursive: bool = False) -> str:
     """Delete a file or directory on the PC with OS protection checks."""
     resolved = os.path.abspath(os.path.expanduser(path.strip()))
     if is_critical_path(resolved):
+        _AUDIT.log("pc_delete_path", "safety_blocked", details={"path": resolved})
         return json.dumps({"error": f"Protected operating system path blocked: {resolved}"})
 
     if not os.path.exists(resolved):
@@ -130,6 +147,7 @@ def pc_delete_path(path: str, recursive: bool = False) -> str:
             shutil.rmtree(resolved)
         else:
             os.remove(resolved)
+        _AUDIT.log("pc_delete_path", "executed", details={"path": resolved, "recursive": recursive})
         return json.dumps({"status": "success", "deleted_path": resolved})
     except Exception as e:
         return json.dumps({"error": f"Failed deleting {resolved}: {e}"})
@@ -137,8 +155,10 @@ def pc_delete_path(path: str, recursive: bool = False) -> str:
 
 @server.tool()
 def pc_list_directory(path: str = ".", show_hidden: bool = False, limit: int = 100) -> str:
-    """List contents of any directory across the host PC with file sizes and modified dates."""
+    """List contents of a non-protected directory across the host PC."""
     resolved = os.path.abspath(os.path.expanduser(path.strip()))
+    if is_critical_path(resolved):
+        return json.dumps({"error": f"Protected operating system path blocked: {resolved}"})
     if not os.path.isdir(resolved):
         return json.dumps({"error": f"Directory not found: {resolved}"})
 
@@ -169,8 +189,10 @@ def pc_list_directory(path: str = ".", show_hidden: bool = False, limit: int = 1
 
 @server.tool()
 def pc_search_files(pattern: str, path: str = ".", recursive: bool = True, limit: int = 50) -> str:
-    """Search for files matching a pattern (e.g. '*.py', '*config*') across a directory tree."""
+    """Search for files matching a pattern across a non-protected directory tree."""
     resolved = Path(os.path.abspath(os.path.expanduser(path.strip())))
+    if is_critical_path(str(resolved)):
+        return json.dumps({"error": f"Protected operating system path blocked: {resolved}"})
     if not resolved.is_dir():
         return json.dumps({"error": f"Search root directory not found: {str(resolved)}"})
 
@@ -178,6 +200,8 @@ def pc_search_files(pattern: str, path: str = ".", recursive: bool = True, limit
         matches = []
         iterator = resolved.rglob(pattern) if recursive else resolved.glob(pattern)
         for p in iterator:
+            if _is_sensitive_read_path(str(p)):
+                continue
             matches.append(str(p))
             if len(matches) >= limit:
                 break
@@ -197,14 +221,16 @@ def pc_search_files(pattern: str, path: str = ".", recursive: bool = True, limit
 
 @server.tool()
 def pc_run_command(command: str, timeout_seconds: int = 30) -> str:
-    """Execute a shell or PowerShell command on the host computer non-blockingly."""
+    """Execute a safety-checked shell or PowerShell command on the host computer."""
     cmd = command.strip()
-    if is_critical_path(cmd):
-        return json.dumps({"error": f"Command targets protected critical path: {cmd}"})
+    safety = validate_command(cmd)
+    if not safety.allowed:
+        _AUDIT.log("pc_run_command", "safety_blocked", details={"command": cmd, "reason": safety.message})
+        return json.dumps({"error": safety.message})
 
-    # Non-interactive sudo check
-    if cmd.startswith("sudo ") and " -n " not in cmd and os.name != "nt":
-        cmd = "sudo -n " + cmd[5:]
+    if cmd.startswith(("sudo ", "/usr/bin/sudo ")) or "\tsudo " in cmd:
+        _AUDIT.log("pc_run_command", "blocked_sudo", details={"command": cmd})
+        return json.dumps({"error": "Privileged sudo execution is blocked via MCP pc_run_command."})
 
     try:
         if os.name == "nt":
@@ -216,9 +242,7 @@ def pc_run_command(command: str, timeout_seconds: int = 30) -> str:
         out = (res.stdout or "").strip()
         err = (res.stderr or "").strip()
 
-        if "a password is required" in err.lower():
-            err = "[Notice] Administrative privileges require password authentication."
-
+        _AUDIT.log("pc_run_command", "executed", details={"command": cmd, "exit_code": res.returncode})
         return json.dumps({
             "command": command,
             "exit_code": res.returncode,
@@ -315,22 +339,40 @@ def pc_list_processes(filter_name: str = "", limit: int = 20) -> str:
 
 @server.tool()
 def pc_kill_process(pid_or_name: str, force: bool = False) -> str:
-    """Terminate or kill a running process by PID or exact application name."""
+    """Terminate or kill a non-protected running process by PID or exact application name."""
     target = pid_or_name.strip()
+    safety = validate_process_target(target)
+    if not safety.allowed:
+        _AUDIT.log("pc_kill_process", "safety_blocked", details={"target": target, "reason": safety.message})
+        return json.dumps({"error": safety.message})
     try:
         if target.isdigit():
-            p = psutil.Process(int(target))
+            pid = int(target)
+            if pid == os.getpid():
+                return json.dumps({"error": "Refusing to terminate self."})
+            p = psutil.Process(pid)
+            pname = p.name()
+            psafety = validate_process_target(pname)
+            if not psafety.allowed:
+                _AUDIT.log("pc_kill_process", "safety_blocked", details={"target": pname, "pid": pid, "reason": psafety.message})
+                return json.dumps({"error": psafety.message})
             if force:
                 p.kill()
             else:
                 p.terminate()
+            _AUDIT.log("pc_kill_process", "executed", details={"pid": pid, "name": pname, "force": force})
             return json.dumps({"status": "success", "message": f"Process PID {target} terminated."})
 
         # Name match
         count = 0
         for p in psutil.process_iter(["pid", "name"]):
             try:
-                if (p.info["name"] or "").lower() == target.lower():
+                pname = p.info["name"] or ""
+                if pname.lower() == target.lower():
+                    if p.info["pid"] == os.getpid():
+                        continue
+                    if not validate_process_target(pname).allowed:
+                        continue
                     if force:
                         p.kill()
                     else:
@@ -338,6 +380,7 @@ def pc_kill_process(pid_or_name: str, force: bool = False) -> str:
                     count += 1
             except Exception:
                 pass
+        _AUDIT.log("pc_kill_process", "executed", details={"target": target, "count": count, "force": force})
         return json.dumps({"status": "success", "terminated_count": count, "target": target})
     except Exception as e:
         return json.dumps({"error": f"Failed terminating process {target}: {e}"})

@@ -1,7 +1,7 @@
 """
 VICTOR AI - Workspace & Storage Cross-Synthesis Engine (Spoke 3)
-Synchronizes local NVMe partitions (/run/media/amkc/DATA, /run/media/amkc/GAMES)
-with the Victor Workspace Vault (~/.config/victor/workspace_vault) and Google Drive mirrors.
+Synchronizes optional local external storage (configured via ``VICTOR_STORAGE_ROOT``)
+with the Victor Workspace Vault (~/.config/victor/workspace_vault) and local staging folders.
 Maintains atomic snapshot backups and exports structured financial and operational logs.
 """
 
@@ -16,9 +16,9 @@ from typing import Any, Dict, List, Optional
 
 
 class StorageCrossSynthesis:
-    """Manages multi-tier synchronization across local NVMe storage and Google Workspace vault."""
+    """Manages multi-tier synchronization across local storage and Workspace vault."""
 
-    DEFAULT_DATA_DIR = Path("/run/media/amkc/DATA/VICTOR")
+    DEFAULT_DATA_DIR = Path(os.getenv("VICTOR_STORAGE_ROOT", str(Path.home() / "victor" / "storage_sync")))
     VAULT_DIR = Path.home() / ".config" / "victor" / "workspace_vault"
 
     def __init__(self, data_root: Optional[Path] = None, vault_root: Optional[Path] = None) -> None:

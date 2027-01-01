@@ -398,7 +398,7 @@ body.compact .screen-overlay, body.compact #action-feedback, body.compact #error
 #webgl-error { display: none; position: fixed; z-index: 25; top: 45%; left: 50%; width: 240px; padding: 12px; transform: translate(-50%, -50%); border: 1px solid #9c6255; border-radius: 6px; background: #251410; color: #f3b5a8; text-align: center; }
 @media (max-width: 1100px) { :root { --pad: 12px; --gap: 10px; --left: 190px; --right: 208px; --rail: 74px; --dock: 158px; } .rail-readouts { gap: 20px; } .deck-body { gap: 16px; padding: 12px; } #telemetry-body { gap: 12px; padding: 12px; } .orb-button { font-size: 9px; padding: 7px; } .panel-heading { font-size: 8px; padding: 0 12px; } .window-hint { font-size: 7px; } }
 /* STRICT ENFORCEMENT: Never show desktop cockpit panels in compact/small viewports unless mobile HUD */
-@media (max-width: 900px), (max-height: 600px) {
+@media (max-width: 799px), (max-height: 549px) {
   body:not(.mobile-hud) #cockpit-shell,
   body:not(.mobile-hud) #top-rail,
   body:not(.mobile-hud) #command-dock,

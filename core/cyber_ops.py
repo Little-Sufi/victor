@@ -12,6 +12,7 @@ import concurrent.futures
 import hashlib
 import json
 import math
+import os
 import shlex
 import shutil
 import socket
@@ -228,16 +229,35 @@ class CyberOpsEngine:
         return {"error": f"Unsupported action '{action}'. Use hash, identify_hash, jwt_decode, or entropy."}
 
     def run_security_tool(self, tool: str, args_str: str = "") -> dict[str, Any]:
-        """Run an installed native security CLI binary safely on Linux or Windows."""
+        """Run an installed native security CLI binary safely when explicitly enabled."""
+        from core.audit import AuditLogger
+
+        audit = AuditLogger()
         binary = tool.strip().split()[0].lower()
         if binary not in SUPPORTED_SECURITY_BINARIES:
             return {"ok": False, "error": f"Tool '{binary}' not in authorized security binary list: {sorted(SUPPORTED_SECURITY_BINARIES)}"}
+        if os.getenv("VICTOR_ALLOW_CYBER_CLI", "").strip() != "1":
+            audit.log("cyber_run_security_tool", "blocked_disabled", details={"tool": binary})
+            return {
+                "ok": False,
+                "error": "Offensive/native security CLI execution is disabled by default. Set VICTOR_ALLOW_CYBER_CLI=1 for authorized testing.",
+            }
         resolved = shutil.which(binary)
         if not resolved:
             return {"ok": False, "error": f"'{binary}' is not installed or not in PATH on this host."}
-        argv = [resolved] + (shlex.split(args_str, posix=(sys.platform != "win32")) if args_str.strip() else [])
+        args_list = shlex.split(args_str, posix=(sys.platform != "win32")) if args_str.strip() else []
+        blocked_flags = {"--os-shell", "--os-pwn", "--sql-shell", "--script", "--upload-file", "-o"}
+        for tok in args_list:
+            low = tok.lower()
+            if low in blocked_flags or low.startswith(("--os-", "--script=", "--upload-file=", "@")):
+                audit.log("cyber_run_security_tool", "blocked_flag", details={"tool": binary, "flag": tok})
+                return {"ok": False, "error": f"Blocked unsafe flag/argument '{tok}'."}
+            if binary == "curl" and (tok == "-T" or ("@" in tok and ("-d" in args_list or "--data" in args_list or "--data-binary" in args_list))):
+                return {"ok": False, "error": "curl local file upload (@file / -T) is blocked."}
+        argv = [resolved] + args_list
         try:
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=90)
+            audit.log("cyber_run_security_tool", "executed", details={"tool": binary, "exit_code": proc.returncode})
             return {"ok": proc.returncode == 0, "tool": binary, "exit_code": proc.returncode, "stdout": proc.stdout[-12000:], "stderr": proc.stderr[-3000:]}
         except subprocess.TimeoutExpired:
             return {"ok": False, "tool": binary, "error": "Security command timed out (90s)"}

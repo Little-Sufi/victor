@@ -106,19 +106,26 @@ attach_to_default_desktop()
 _lock_file_handle = None
 
 def acquire_instance_lock():
-    """Acquires an exclusive OS-level kernel file lock."""
+    """Acquires an exclusive OS-level kernel file lock without truncating an active PID."""
     global _lock_file_handle
     lock_path = os.path.join(tempfile.gettempdir(), "victor_prime.lock")
     try:
-        _lock_file_handle = open(lock_path, "w")
+        fh = open(lock_path, "a+")
         if msvcrt:
-            msvcrt.locking(_lock_file_handle.fileno(), msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
         elif fcntl:
-            fcntl.flock(_lock_file_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _lock_file_handle.write(str(os.getpid()))
-        _lock_file_handle.flush()
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fh.seek(0)
+        fh.truncate()
+        fh.write(str(os.getpid()))
+        fh.flush()
+        _lock_file_handle = fh
         return True
     except (IOError, OSError):
+        try:
+            fh.close()
+        except Exception:
+            pass
         return False
 
 def release_instance_lock():
@@ -159,11 +166,30 @@ def run_cli(provider: str = "gemini"):
         from core.openai_agent import VictorOpenAIAgent
         agent = VictorOpenAIAgent()
         asyncio.run(agent.run())
+    elif provider == "ollama":
+        from core.ollama_agent import VictorOllamaAgent
+        agent = VictorOllamaAgent()
+        model = agent.resolve_model()
+        if not model:
+            print("[Victor] No running or installed Ollama models detected.")
+            return
+        print(f"\n[Victor] Local Ollama CLI ready ({model}). Type 'exit' to quit.\n")
+        while True:
+            try:
+                user_msg = input("[You] > ").strip()
+                if not user_msg:
+                    continue
+                if user_msg.lower() in {"exit", "quit"}:
+                    break
+                res = agent.run_agentic_chat(user_msg)
+                print(f"\n[VICTOR]: {res.get('reply', '')}\n")
+            except (KeyboardInterrupt, EOFError):
+                break
     else:
         # Default: Gemini Live API
         from core.gemini_live import VictorLiveAgent
         print("\n" + "="*60)
-        print("   VICTOR Live - Powered by Gemini Live API (Exclusive Tier 1)")
+        print("   VICTOR Live - Powered by Gemini Live API (Tier 1)")
         print("   Press Ctrl+C to quit")
         print("="*60 + "\n")
 
@@ -172,8 +198,11 @@ def run_cli(provider: str = "gemini"):
             asyncio.run(agent.run())
         except KeyboardInterrupt:
             print("\n\nShutting down...")
-            agent.is_running = False
-            agent.stop_audio()
+            if hasattr(agent, "stop"):
+                agent.stop()
+            else:
+                agent.is_running = False
+                agent.stop_audio()
 
 
 def run_headless():
@@ -257,7 +286,7 @@ def main():
     from core.provider_manager import get_active_provider, get_provider_status
     provider = args.provider or get_active_provider()
     status = get_provider_status()
-    initial_mode = "compact" if args.compact else "maximized"
+    initial_mode = "maximized" if args.cockpit else ("compact" if args.compact else "maximized")
 
     has_any_provider = (
         status["tier1_gemini"]["configured"]
@@ -265,11 +294,20 @@ def main():
         or status["tier3_ollama"]["configured"]
     )
     if not has_any_provider:
+        if args.cli:
+            print("[Victor] No Gemini/OpenAI API key or running Ollama model found. Please configure .env or start Ollama.")
+            sys.exit(0)
         from interface.api_setup import get_api_key
         new_key = get_api_key()
         if new_key:
-            with open(os.path.join(PROJECT_ROOT, ".env"), "a", encoding="utf-8") as f:
+            env_path = os.path.join(PROJECT_ROOT, ".env")
+            with open(env_path, "a", encoding="utf-8") as f:
                 f.write(f'\nGEMINI_API_KEY="{new_key}"\n')
+            if os.name != "nt":
+                try:
+                    os.chmod(env_path, 0o600)
+                except OSError:
+                    pass
             os.environ["GEMINI_API_KEY"] = new_key
             provider = "gemini"
         else:

@@ -53,9 +53,16 @@ def _import_optional(name: str) -> Any | None:
 
 
 _PHANTOM_STT = {
-    "thank you", "thank you.", "thanks for watching", "thanks for watching.",
-    "subscribe", "mbc", "amara.org", "[blank_audio]", "blank_audio", "[music]", "you", "...",
+    "thank you", "thanks for watching", "subscribe", "mbc", "amara org",
+    "blank audio", "music", "you",
 }
+
+
+def _is_phantom_stt(text: str) -> bool:
+    import re
+    cleaned = re.sub(r"[^a-z0-9\s]+", " ", (text or "").lower()).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return not cleaned or cleaned in _PHANTOM_STT
 
 
 class LocalSpeechInput:
@@ -176,7 +183,15 @@ class LocalSpeechInput:
         self._suppression_active = False
         self._suppression_cooldown_until = 0.0
         _env_tail = os.getenv("VICTOR_ECHO_TAIL_MS")
-        self.echo_tail_seconds = max(0.0, float(_env_tail) / 1000.0) if _env_tail is not None else 0.0
+        if _env_tail is not None:
+            try:
+                self.echo_tail_seconds = max(0.0, float(_env_tail) / 1000.0)
+            except ValueError:
+                self.echo_tail_seconds = 0.55
+            self._echo_tail_explicit = True
+        else:
+            self.echo_tail_seconds = 0.0
+            self._echo_tail_explicit = False
         self._noise_floor = NOISE_FLOOR_INITIAL
         self._overflow_events: deque[str] = deque(maxlen=8)
         self._preload_thread: threading.Thread | None = None
@@ -238,7 +253,7 @@ class LocalSpeechInput:
                 self._report_error(error)
                 raise error
             self._running = True
-            if os.getenv("VICTOR_ECHO_TAIL_MS") is None and self.echo_tail_seconds == 0.0:
+            if not self._echo_tail_explicit and self.echo_tail_seconds == 0.0:
                 self.echo_tail_seconds = 0.55
             self._stop_event.clear()
             self._generation += 1
@@ -540,7 +555,7 @@ class LocalSpeechInput:
                 continue
             if compression_ratio is not None and float(compression_ratio) > self.compression_ratio_threshold:
                 continue
-            if text.lower().strip() in _PHANTOM_STT or len(text.strip()) <= 1:
+            if _is_phantom_stt(text) or len(text.strip()) <= 1:
                 continue
             accepted.append(text)
         return " ".join(accepted).strip()
@@ -555,14 +570,27 @@ class LocalSpeechInput:
                     "faster-whisper is not installed; install requirements-voice.txt for local STT."
                 )
             self._report_status("loading_model")
+            device = os.getenv("VICTOR_WHISPER_DEVICE", "cpu").strip() or "cpu"
+            compute_type = os.getenv("VICTOR_WHISPER_COMPUTE", "int8").strip() or "int8"
             try:
                 self._model = faster_whisper.WhisperModel(
                     self.model_name,
-                    device="cpu",
-                    compute_type="int8",
+                    device=device,
+                    compute_type=compute_type,
                     local_files_only=not self.allow_model_download,
                 )
             except Exception as exc:
+                if device != "cpu" or compute_type != "int8":
+                    try:
+                        self._model = faster_whisper.WhisperModel(
+                            self.model_name,
+                            device="cpu",
+                            compute_type="int8",
+                            local_files_only=not self.allow_model_download,
+                        )
+                        return self._model
+                    except Exception:
+                        pass
                 if self.allow_model_download:
                     raise SpeechInputUnavailable(f"STT model '{self.model_name}' could not be loaded: {exc}") from exc
                 raise SpeechInputUnavailable(

@@ -53,10 +53,18 @@ def get_full_pc_telemetry() -> Dict[str, Any]:
 
 
 def run_pc_shell(command: str, cwd: Optional[str] = None, timeout: int = 90) -> Dict[str, Any]:
-    """Execute a native OS command on Linux bash, macOS zsh/bash, or Windows PowerShell."""
+    """Execute a safety-checked native OS command on Linux bash, macOS zsh/bash, or Windows PowerShell."""
+    from core.audit import AuditLogger
+    from core.safety import validate_command
+
     cmd = (command or "").strip()
     if not cmd:
         return {"ok": False, "returncode": 1, "stdout": "", "stderr": "Empty command."}
+    safety = validate_command(cmd)
+    audit = AuditLogger()
+    if not safety.allowed:
+        audit.log("run_pc_shell", "safety_blocked", details={"command": cmd, "reason": safety.message})
+        return {"ok": False, "returncode": -1, "stdout": "", "stderr": safety.message}
     work_dir = cwd if cwd and os.path.isdir(cwd) else str(Path.home())
 
     if sys.platform == "win32":
@@ -73,6 +81,7 @@ def run_pc_shell(command: str, cwd: Optional[str] = None, timeout: int = 90) -> 
 
     try:
         proc = subprocess.run(args, capture_output=True, text=True, cwd=work_dir, timeout=timeout)
+        audit.log("run_pc_shell", "executed", details={"command": cmd, "exit_code": proc.returncode})
         return {
             "ok": proc.returncode == 0,
             "returncode": proc.returncode,
@@ -89,9 +98,13 @@ def run_pc_shell(command: str, cwd: Optional[str] = None, timeout: int = 90) -> 
 
 
 def control_pc_action(action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Unified PC control dispatcher (apps, files, URLs, clipboard, power)."""
+    """Unified PC control dispatcher (apps, files, URLs, shell, telemetry)."""
+    from core.audit import AuditLogger
+    from core.safety import is_critical_path
+
     p = params or {}
     act = (action or "").strip().lower()
+    audit = AuditLogger()
 
     if act == "telemetry":
         return {"ok": True, "telemetry": get_full_pc_telemetry()}
@@ -104,32 +117,51 @@ def control_pc_action(action: str, params: Optional[Dict[str, Any]] = None) -> D
         if not url.startswith(("http://", "https://")):
             return {"ok": False, "error": "URL must start with http:// or https://"}
         webbrowser.open(url, new=2)
+        audit.log("pc_open_url", "executed", details={"url": url})
         return {"ok": True, "opened_url": url}
 
     if act == "launch_app":
         app = str(p.get("app") or "").strip()
         if not app:
             return {"ok": False, "error": "Missing app name."}
-        if sys.platform == "win32":
-            subprocess.Popen(["cmd.exe", "/c", "start", "", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-a", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            binary = shutil.which(app) or app
-            subprocess.Popen([binary], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        return {"ok": True, "launched": app}
+        try:
+            if sys.platform == "win32":
+                if os.path.exists(app):
+                    os.startfile(app)  # type: ignore[attr-defined]
+                else:
+                    exe = shutil.which(app)
+                    if not exe:
+                        return {"ok": False, "error": f"Application not found: {app}"}
+                    subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-a", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                binary = shutil.which(app)
+                if not binary and not os.path.isfile(app):
+                    return {"ok": False, "error": f"Application not found: {app}"}
+                subprocess.Popen([binary or app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            audit.log("pc_launch_app", "executed", details={"app": app})
+            return {"ok": True, "launched": app}
+        except OSError as exc:
+            return {"ok": False, "error": f"Failed launching '{app}': {exc}"}
 
     if act == "read_file":
-        target = Path(str(p.get("path") or "")).expanduser()
+        target = Path(str(p.get("path") or "")).expanduser().resolve()
+        if is_critical_path(str(target)) or target.name.lower() in {".env", "env_store.json"}:
+            return {"ok": False, "error": f"Protected path blocked: {target}"}
         if not target.is_file():
             return {"ok": False, "error": f"File not found: {target}"}
+        audit.log("pc_read_file", "executed", details={"path": str(target)})
         return {"ok": True, "path": str(target), "content": target.read_text(encoding="utf-8", errors="replace")[:16000]}
 
     if act == "write_file":
-        target = Path(str(p.get("path") or "")).expanduser()
+        target = Path(str(p.get("path") or "")).expanduser().resolve()
+        if is_critical_path(str(target)) or target.name.lower() in {".env", "env_store.json"}:
+            return {"ok": False, "error": f"Protected path blocked: {target}"}
         target.parent.mkdir(parents=True, exist_ok=True)
         content = str(p.get("content") or "")
         target.write_text(content, encoding="utf-8")
+        audit.log("pc_write_file", "executed", details={"path": str(target), "bytes": len(content.encode("utf-8"))})
         return {"ok": True, "path": str(target), "bytes": len(content.encode("utf-8"))}
 
     return {"ok": False, "error": f"Unsupported PC action: {action}"}

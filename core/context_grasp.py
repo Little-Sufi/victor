@@ -165,9 +165,19 @@ def manage_browser_tab(
     preserved_tabs: list[str] = []
     seen_titles: list[str] = []
 
+    browser_tokens = ("firefox", "chrome", "chromium", "brave", "edge", "safari", "opera", "vivaldi", "browser")
     for step in range(max(1, min(int(max_tabs_scan), 25))):
         title = _get_active_window_title(agent)
         title_l = title.lower()
+
+        if act in {"close_matching", "close_except"} and not any(b in title_l for b in browser_tokens):
+            return {
+                "status": "error",
+                "action": act,
+                "message": f"Aborted {act}: active window '{title}' is not a recognized browser window.",
+                "closed_tabs": closed_tabs,
+                "preserved_tabs": preserved_tabs,
+            }
 
         if act == "focus_matching":
             if target_l and target_l in title_l and (not exclude_l or exclude_l not in title_l):

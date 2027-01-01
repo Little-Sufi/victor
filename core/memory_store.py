@@ -78,12 +78,15 @@ class MemoryStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     archived INTEGER NOT NULL DEFAULT 0,
-                    embedding TEXT NOT NULL DEFAULT '[]'
+                    embedding TEXT NOT NULL DEFAULT '[]',
+                    trust_level TEXT NOT NULL DEFAULT 'user_trusted'
                 )"""
                     )
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
                 if "embedding" not in cols:
                     conn.execute("ALTER TABLE memories ADD COLUMN embedding TEXT NOT NULL DEFAULT '[]'")
+                if "trust_level" not in cols:
+                    conn.execute("ALTER TABLE memories ADD COLUMN trust_level TEXT NOT NULL DEFAULT 'user_trusted'")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at)")
 
@@ -95,25 +98,35 @@ class MemoryStore:
         tags: list[str] | None = None,
         importance: float = 0.5,
         source: str = "user",
+        trust_level: str | None = None,
     ) -> str:
+        from core.provenance import can_persist_as_rule, classify_trust_level
+
         content = content.strip()
         if not content:
             raise ValueError("Memory content cannot be empty.")
+        clean_cat = category.strip() or "general"
+        resolved_trust = trust_level or classify_trust_level(source)
+        if clean_cat.lower() in {"rule", "directive", "policy"}:
+            ok, reason = can_persist_as_rule(source, content)
+            if not ok:
+                raise ValueError(reason)
         now = datetime.now(timezone.utc).isoformat()
         memory_id = f"mem_{uuid.uuid4().hex[:16]}"
         with self._lock, closing(self._connect()) as conn:
             with conn:
                 conn.execute(
-                    "INSERT INTO memories(id, content, category, tags, importance, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO memories(id, content, category, tags, importance, source, created_at, updated_at, trust_level) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         memory_id,
                         content,
-                        category.strip() or "general",
+                        clean_cat,
                         json.dumps(tags or []),
                         max(0.0, min(float(importance), 1.0)),
                         source,
                         now,
                         now,
+                        resolved_trust,
                     ),
                 )
         return memory_id

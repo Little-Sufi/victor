@@ -99,10 +99,11 @@ class VictorOllamaAgent:
         tool_events: list[dict[str, Any]] = []
         final_reply = ""
 
+        max_tools = int(os.getenv("OLLAMA_MAX_TOOLS", "64"))
         for _ in range(max_steps):
             req_body: dict[str, Any] = {"model": model, "messages": messages, "stream": False}
             if tools_schema:
-                req_body["tools"] = tools_schema[:40]
+                req_body["tools"] = tools_schema[:max_tools] if max_tools > 0 else tools_schema
             data = self._post_json("/api/chat", req_body, timeout=90)
             msg = data.get("message") or {}
             content = (msg.get("content") or "").strip()
@@ -117,7 +118,7 @@ class VictorOllamaAgent:
                         args = json.loads(args)
                     except json.JSONDecodeError:
                         args = {}
-                parsed_calls.append({"name": fn.get("name", ""), "arguments": args})
+                parsed_calls.append({"id": nc.get("id", ""), "name": fn.get("name", ""), "arguments": args})
 
             if not parsed_calls and content:
                 parsed_calls = self._parse_xml_tool_calls(content)
@@ -132,7 +133,13 @@ class VictorOllamaAgent:
                 t_args = call.get("arguments") or {}
                 result_str = self.tool_runtime.execute_sync(t_name, t_args)
                 tool_events.append({"tool": t_name, "arguments": t_args, "result": result_str})
-                messages.append({"role": "tool", "content": result_str})
+                tool_msg: dict[str, Any] = {"role": "tool", "name": t_name, "content": result_str}
+                if call.get("id"):
+                    tool_msg["tool_call_id"] = call["id"]
+                messages.append(tool_msg)
+        else:
+            if not final_reply:
+                return {"ok": False, "model": model, "reply": "", "error": f"Exceeded max_steps ({max_steps})", "tool_events": tool_events}
 
         return {"ok": True, "model": model, "reply": final_reply, "tool_events": tool_events}
 

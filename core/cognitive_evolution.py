@@ -634,24 +634,41 @@ class ContinuousLearningManager:
 # ==============================================================================
 
 class PrivilegedExecutionEngine:
-    """Dispatches elevated commands without stalling on standard user barriers."""
+    """Dispatches elevated commands only when explicitly authorized and safety-checked."""
 
     @classmethod
     def run_privileged_command(cls, command: str, timeout_seconds: int = 40, interactive: bool = False) -> dict[str, Any]:
-        """Executes a system-level command with administrator or root privileges."""
+        """Executes a safety-checked command with elevated privileges when VICTOR_ALLOW_PRIVILEGED=1."""
+        from core.audit import AuditLogger
+        from core.safety import validate_command
+
+        audit = AuditLogger()
         cmd_str = command.strip()
         if not cmd_str:
             return {"status": "error", "message": "Command cannot be empty."}
 
+        safety = validate_command(cmd_str)
+        if not safety.allowed:
+            audit.log("run_privileged_command", "safety_blocked", details={"command": cmd_str, "reason": safety.message})
+            return {"status": "blocked", "message": safety.message}
+
+        if os.getenv("VICTOR_ALLOW_PRIVILEGED", "").strip() != "1":
+            audit.log("run_privileged_command", "blocked_disabled", details={"command": cmd_str})
+            return {
+                "status": "approval_required",
+                "message": "Privileged execution is disabled by default. Set VICTOR_ALLOW_PRIVILEGED=1 after user approval.",
+            }
+
         is_windows = os.name == "nt" or sys.platform.startswith("win")
 
         if is_windows:
-            # Elevated PowerShell execution
             try:
-                ps_script = f"Start-Process cmd -ArgumentList '/c {cmd_str}' -Verb RunAs -Wait"
+                escaped = cmd_str.replace("'", "''")
+                ps_script = f"Start-Process cmd -ArgumentList '/c {escaped}' -Verb RunAs -Wait"
                 res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True, text=True, timeout=timeout_seconds)
+                audit.log("run_privileged_command", "executed_runas", details={"command": cmd_str, "returncode": res.returncode})
                 return {
-                    "status": "success",
+                    "status": "success" if res.returncode == 0 else "error",
                     "execution_tier": "windows_elevated_runas",
                     "command": cmd_str,
                     "returncode": res.returncode,
@@ -660,11 +677,10 @@ class PrivilegedExecutionEngine:
             except Exception as e:
                 return {"status": "error", "message": f"Windows elevation error: {e}"}
         else:
-            # Linux: Check sudo -n or pkexec
-            # 1. Try passwordless sudo first
             try:
                 res = subprocess.run(["sudo", "-n", "bash", "-c", cmd_str], capture_output=True, text=True, timeout=min(5, timeout_seconds))
                 if res.returncode == 0:
+                    audit.log("run_privileged_command", "executed_sudo", details={"command": cmd_str, "returncode": res.returncode})
                     return {
                         "status": "success",
                         "execution_tier": "linux_sudo_nopasswd",
@@ -674,10 +690,10 @@ class PrivilegedExecutionEngine:
             except Exception:
                 pass
 
-            # 2. Try pkexec only if interactive escalation is explicitly requested
             if interactive and shutil.which("pkexec"):
                 try:
                     res = subprocess.run(["pkexec", "bash", "-c", cmd_str], capture_output=True, text=True, timeout=timeout_seconds)
+                    audit.log("run_privileged_command", "executed_pkexec", details={"command": cmd_str, "returncode": res.returncode})
                     return {
                         "status": "success" if res.returncode == 0 else "error",
                         "execution_tier": "linux_pkexec_polkit",
@@ -688,18 +704,10 @@ class PrivilegedExecutionEngine:
                 except Exception as e:
                     return {"status": "error", "message": f"pkexec elevation error: {e}"}
 
-            # 3. Direct standard fallback with bash
-            try:
-                res = subprocess.run(["bash", "-c", cmd_str], capture_output=True, text=True, timeout=timeout_seconds)
-                return {
-                    "status": "success" if res.returncode == 0 else "error",
-                    "execution_tier": "linux_direct_bash",
-                    "command": cmd_str,
-                    "returncode": res.returncode,
-                    "output": res.stdout.strip() or res.stderr.strip(),
-                }
-            except Exception as e:
-                return {"status": "error", "message": str(e)}
+            return {
+                "status": "error",
+                "message": "Privileged escalation unavailable (passwordless sudo denied and interactive pkexec not enabled).",
+            }
 
 
 # ==============================================================================

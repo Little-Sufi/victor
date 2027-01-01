@@ -112,6 +112,27 @@ class VictorOpenAIAgent:
         finally:
             self.voice_output.stop()
 
+    def _trimmed_history(self, max_messages: int = 24) -> list[dict[str, Any]]:
+        if not self.conversation_history:
+            return []
+        system = self.conversation_history[0]
+        rest = self.conversation_history[1:]
+        if len(rest) <= max_messages:
+            return [system] + rest
+        # Keep atomic turn groups starting at a user message
+        groups: list[list[dict[str, Any]]] = []
+        for msg in rest:
+            if msg.get("role") == "user" or not groups:
+                groups.append([msg])
+            else:
+                groups[-1].append(msg)
+        kept: list[dict[str, Any]] = []
+        for group in reversed(groups):
+            if kept and len(kept) + len(group) > max_messages:
+                break
+            kept = group + kept
+        return [system] + kept
+
     async def _complete_with_tools(self) -> str:
         """Run an OpenAI chat-completions turn, servicing tool calls locally."""
         headers = {
@@ -123,7 +144,7 @@ class VictorOpenAIAgent:
             for _ in range(max_steps):
                 payload = {
                     "model": self.model_name,
-                    "messages": self.conversation_history[-20:],
+                    "messages": self._trimmed_history(),
                     "tools": self.runtime.openai_tools(),
                     "tool_choice": "auto",
                 }

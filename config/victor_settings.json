@@ -5,25 +5,25 @@
   "camera_monitoring_fps": 1.0,
   "description": "Default persistent voice, persona, and capability profile for VICTOR. Optimus Prime is permanently set as the primary default.",
   "autonomy": {
-    "mode": "free_will",
-    "auto_execute_daily_tasks": true,
+    "mode": "supervised",
+    "auto_execute_daily_tasks": false,
     "heartbeat_seconds": 120,
-    "cognitive_volition": true,
+    "cognitive_volition": false,
     "recursive_reflection_depth": 2,
     "routines": {
-      "workspace_storage_sync": true,
+      "workspace_storage_sync": false,
       "security_posture_audit": true,
-      "business_revenue_pipeline": true,
+      "business_revenue_pipeline": false,
       "system_health_hygiene": true,
       "executive_daily_briefing": true,
-      "recursive_cognitive_reflection": true
+      "recursive_cognitive_reflection": false
     },
     "quiet_autonomous_logging": true,
-    "strategy_active": "autonomous_system_dominion"
+    "strategy_active": "supervised_desktop_assistance"
   },
   "mcp_connections": {
     "request_timeout_seconds": 15,
-    "auto_connect_on_startup": true,
+    "auto_connect_on_startup": false,
     "fallback_to_native": true,
     "routes": {
       "filesystem_ops": "filesystem",
@@ -52,7 +52,12 @@
     "integrity_watch_paths": [
       "config/victor_settings.json",
       "config/mcp_servers.json",
-      "core/safety.py"
+      "config/permissions.json",
+      "core/safety.py",
+      "core/permissions.py",
+      "core/self_modification.py",
+      "core/adaptive_engine.py",
+      "core/skill_forge.py"
     ]
   }
 }

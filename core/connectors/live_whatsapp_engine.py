@@ -164,8 +164,24 @@ class LiveWhatsAppEngine:
     # 2. Inbound Webhook Processing
     # =========================================================================
 
-    def ingest_webhook_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Parses standard Meta WhatsApp Cloud webhook events and triggers callbacks."""
+    def ingest_webhook_payload(
+        self,
+        payload: dict[str, Any],
+        *,
+        raw_body: bytes | None = None,
+        signature_header: str | None = None,
+    ) -> dict[str, Any]:
+        """Parses Meta WhatsApp Cloud webhook events with optional HMAC-SHA256 verification."""
+        app_secret = os.getenv("WHATSAPP_APP_SECRET", "").strip()
+        if app_secret:
+            import hashlib
+            import hmac
+
+            if raw_body is None or not signature_header or not signature_header.startswith("sha256="):
+                return {"status": "error", "message": "Missing or invalid X-Hub-Signature-256 header."}
+            expected = "sha256=" + hmac.new(app_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected, signature_header.strip()):
+                return {"status": "error", "message": "Webhook signature verification failed."}
         try:
             entries = payload.get("entry", [])
             processed = 0

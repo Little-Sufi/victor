@@ -1,4 +1,4 @@
-import { build } from "esbuild";
+import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,26 +9,47 @@ const dist = join(root, "dist");
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 
-await build({
-  entryPoints: [join(root, "orb.ts")],
-  bundle: true,
-  format: "esm",
-  platform: "browser",
-  target: ["es2020"],
-  outfile: join(root, "orb.js"),
-  sourcemap: false,
-  logLevel: "warning",
-});
+if (existsSync(join(root, "orb.ts"))) {
+  try {
+    const { build } = await import("esbuild");
+    await build({
+      entryPoints: [join(root, "orb.ts")],
+      bundle: true,
+      format: "esm",
+      platform: "browser",
+      target: ["es2020"],
+      outfile: join(root, "orb.js"),
+      sourcemap: false,
+      logLevel: "warning",
+    });
+  } catch (err) {
+    console.warn(`Skipping orb.ts bundle (esbuild unavailable): ${err.message}`);
+  }
+}
 
-await cp(join(root, "orb.js"), join(dist, "orb.js"));
+const files = [
+  "index.html",
+  "victor_shell.css",
+  "aurora_orb.js",
+  "app.js",
+  "cockpit.css",
+  "gestures.js",
+  "orb.js",
+  "LICENSE.ultron-orb.txt",
+];
 
-for (const file of ["index.html", "cockpit.css", "app.js", "gestures.js", "LICENSE.ultron-orb.txt"]) {
-  await cp(join(root, file), join(dist, file));
+for (const file of files) {
+  const src = join(root, file);
+  if (existsSync(src)) {
+    await cp(src, join(dist, file));
+  }
 }
 
 const html = await readFile(join(dist, "index.html"), "utf8");
-if (!html.includes("./app.js") || !html.includes("qrc:///qtwebchannel/qwebchannel.js")) {
-  throw new Error("Web entry point is missing required interface modules.");
+for (const required of ["./app.js", "./victor_shell.css", "qrc:///qtwebchannel/qwebchannel.js"]) {
+  if (!html.includes(required)) {
+    throw new Error(`Web entry point is missing required reference: ${required}`);
+  }
 }
 
 console.log(`VICTOR web interface packaged in ${dist}`);

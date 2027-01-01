@@ -15,7 +15,11 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QUrl, Qt, QRect, QPoint, Signal, QTimer
 from PySide6.QtGui import QAction, QColor, QConicalGradient, QPainter, QPen, QRadialGradient, QRegion
 from PySide6.QtWebChannel import QWebChannel
-from PySide6.QtWebEngineCore import QWebEnginePermission, QWebEngineSettings
+from PySide6.QtWebEngineCore import QWebEngineSettings
+try:
+    from PySide6.QtWebEngineCore import QWebEnginePermission
+except ImportError:  # PySide6 < 6.8
+    QWebEnginePermission = None  # type: ignore[assignment,misc]
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication,
@@ -47,6 +51,7 @@ class VictorOrb(QWidget):
     status_signal = Signal(str)
     subtitle_signal = Signal(str)
     window_mode_signal = Signal(str)
+    failover_signal = Signal(str)
 
     def __init__(self, provider: str = "gemini") -> None:
         super().__init__()
@@ -67,14 +72,17 @@ class VictorOrb(QWidget):
             "uptime": "0h 0m",
             "battery": "AC POWER",
             "load_avg": "0.00 0.00 0.00",
-            "mcp_active": 3,
-            "mcp_total": 5,
-            "mcp_tools": 40,
-            "rev_active": 4,
-            "kali_tools": 8,
+            "mcp_active": 0,
+            "mcp_total": 0,
+            "mcp_tools": 0,
+            "rev_active": 0,
+            "kali_tools": 0,
         }
         self._web_ready = False
         self._stopping = False
+        self._theme = "auto"
+        self._always_on_top = True
+        self._failover_lock = threading.Lock()
         self._compact_geometry = None
         self._drag_offset = QPoint(0, 0)
         self._dragging = False
@@ -90,9 +98,7 @@ class VictorOrb(QWidget):
         self._state_timer = QTimer(self)
         self._state_timer.setInterval(100)
         self._state_timer.timeout.connect(self._run_web_state)
-        self.anim_timer = QTimer(self)
-        self.anim_timer.setInterval(16)
-        self.anim_timer.timeout.connect(self._animate)
+        self.failover_signal.connect(self._handle_failover)
 
         self._setup_window()
         self._setup_ui()
@@ -101,7 +107,6 @@ class VictorOrb(QWidget):
         if app is not None:
             app.aboutToQuit.connect(self._shutdown)
         self._state_timer.start()
-        self.anim_timer.start()
         self.status_signal.connect(self._on_status_change)
         self.subtitle_signal.connect(self._on_subtitle_change)
         self.window_mode_signal.connect(self._set_window_mode)
@@ -139,19 +144,17 @@ class VictorOrb(QWidget):
         settings = self.web_view.settings()
         settings.setAttribute(QWebEngineSettings.WebGLEnabled, True)
         settings.setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, True)
-        settings.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, True)
+        settings.setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, False)
         settings.setAttribute(QWebEngineSettings.LocalStorageEnabled, True)
         settings.setAttribute(QWebEngineSettings.ShowScrollBars, False)
-        # Zero browsing restriction inside the HUD: popups, fullscreen video,
-        # autoplay, plugins, PDFs, screen capture and mixed content all stay on.
         for attribute_name, enabled in (
             ("FullScreenSupportEnabled", True),
-            ("JavascriptCanOpenWindows", True),
+            ("JavascriptCanOpenWindows", False),
             ("PlaybackRequiresUserGesture", False),
             ("PdfViewerEnabled", True),
-            ("PluginsEnabled", True),
-            ("AllowRunningInsecureContent", True),
-            ("ScreenCaptureEnabled", True),
+            ("PluginsEnabled", False),
+            ("AllowRunningInsecureContent", False),
+            ("ScreenCaptureEnabled", False),
             ("FocusOnNavigationEnabled", False),
         ):
             attribute = getattr(QWebEngineSettings, attribute_name, None)
@@ -159,7 +162,8 @@ class VictorOrb(QWidget):
                 continue
             settings.setAttribute(attribute, enabled)
         self.web_view.page().setBackgroundColor(QColor(0, 0, 0, 0))
-        self.web_view.page().permissionRequested.connect(self._on_permission_requested)
+        if hasattr(self.web_view.page(), "permissionRequested"):
+            self.web_view.page().permissionRequested.connect(self._on_permission_requested)
 
         self.web_channel = QWebChannel(self.web_view.page())
         self.bridge = VictorWebBridge(
@@ -179,6 +183,27 @@ class VictorOrb(QWidget):
             on_set_spoken_language=self._on_set_spoken_language,
             on_approve_action=self._on_approve_action,
             on_reject_action=self._on_reject_action,
+            on_set_action_speed=self._on_set_action_speed,
+            on_set_focus_mode=self._on_set_focus_mode,
+            on_resume_control=self._on_resume_control,
+            on_answer_dot_question=self._on_answer_dot_question,
+            on_add_dot_goal=self._on_add_dot_goal,
+            on_ack_usage_pause=self._on_ack_usage_pause,
+            on_save_custom_instructions=self._on_save_custom_instructions,
+            on_clear_overlay=self._on_clear_overlay,
+            on_set_theme=self._on_set_theme,
+            on_toggle_plugin=self._on_toggle_plugin,
+            on_set_plugin_policy=self._on_set_plugin_policy,
+            on_add_custom_plugin=self._on_add_custom_plugin,
+            on_set_global_auto_analyze=self._on_set_global_auto_analyze,
+            on_analyze_plugin_event=self._on_analyze_plugin_event,
+            on_toggle_mcp_server=self._on_toggle_mcp_server,
+            on_add_mcp_server=self._on_add_mcp_server,
+            on_remove_mcp_server=self._on_remove_mcp_server,
+            on_set_always_on_top=self._on_set_always_on_top,
+            on_set_autonomy_mode=self._on_set_autonomy_mode,
+            on_run_victor_briefing=self._on_run_victor_briefing,
+            on_save_api_key=self._on_save_api_key,
         )
         self.web_channel.registerObject("victorBridge", self.bridge)
         self.web_view.page().setWebChannel(self.web_channel)
@@ -207,10 +232,27 @@ class VictorOrb(QWidget):
         self.subtitle_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.subtitle_label.setGeometry(16, self.height() - 58, self.width() - 32, 50)
 
-    def _on_permission_requested(self, permission: QWebEnginePermission) -> None:
-        # No restrictions inside the HUD webview: grant every capability the
-        # page asks for (media capture, geolocation, notifications, clipboard).
-        permission.grant()
+    def _on_permission_requested(self, permission) -> None:
+        # Restrict WebEngine permissions strictly to local HUD media/notifications.
+        if QWebEnginePermission is None:
+            return
+        try:
+            origin = permission.origin()
+            is_local = origin.isLocalFile() or origin.host() in {"127.0.0.1", "localhost"}
+            ptype = permission.permissionType()
+            allowed_types = {
+                getattr(QWebEnginePermission.PermissionType, name, None)
+                for name in ("MediaAudioCapture", "MediaVideoCapture", "MediaAudioVideoCapture", "Notifications")
+            }
+            if is_local and ptype in allowed_types:
+                permission.grant()
+            else:
+                permission.deny()
+        except Exception:
+            try:
+                permission.deny()
+            except Exception:
+                pass
 
     def _web_state(self) -> dict[str, object]:
         host_agent = getattr(self.agent, "host_agent", self.agent)
@@ -239,19 +281,19 @@ class VictorOrb(QWidget):
                 loads = os.getloadavg() if hasattr(os, "getloadavg") else (0.0, 0.0, 0.0)
 
                 mcp_hub = getattr(self.agent, "mcp_hub", None)
-                mcp_active = 3
-                mcp_total = 5
-                mcp_tools = 40
+                mcp_active = 0
+                mcp_total = 0
+                mcp_tools = 0
                 if mcp_hub and hasattr(mcp_hub, "get_summary"):
                     summ = mcp_hub.get_summary()
-                    mcp_active = summ.get("active_servers", 3)
-                    mcp_total = summ.get("total_servers", 5)
-                    mcp_tools = summ.get("callable_tools_count", 40)
+                    mcp_active = int(summ.get("active_servers", 0) or 0)
+                    mcp_total = int(summ.get("total_servers", 0) or 0)
+                    mcp_tools = int(summ.get("callable_tools_count", 0) or 0)
 
-                rev_active = 4
+                rev_active = 0
                 rev_engine = getattr(self.agent, "revenue_engine", None)
                 if rev_engine and hasattr(rev_engine, "get_summary"):
-                    rev_active = rev_engine.get_summary().get("active_pipelines", 4)
+                    rev_active = int(rev_engine.get_summary().get("active_pipelines", 0) or 0)
 
                 self._system_telemetry_cache.update({
                     "cpu_percent": float(cpu_p),
@@ -267,7 +309,7 @@ class VictorOrb(QWidget):
                     "mcp_total": mcp_total,
                     "mcp_tools": mcp_tools,
                     "rev_active": rev_active,
-                    "kali_tools": 8,
+                    "kali_tools": 0,
                 })
             except Exception:
                 pass
@@ -308,6 +350,93 @@ class VictorOrb(QWidget):
                 or getattr(getattr(self.agent, "voice_output", None), "output_level", 0.0)
             ),
         }
+        host_arbiter = getattr(host_agent, "input_arbiter", None)
+        host_usage = getattr(host_agent, "usage_meter", None)
+        host_dot = getattr(host_agent, "dot_engine", None)
+        host_perms = getattr(host_agent, "permissions", None) or getattr(self.agent, "permissions", None)
+        pending_cards: list[dict[str, object]] = []
+        if host_perms is not None:
+            try:
+                if hasattr(host_perms, "get_pending_approvals"):
+                    pending_cards = [
+                        c.to_dict() if hasattr(c, "to_dict") else dict(c)
+                        for c in host_perms.get_pending_approvals()
+                    ]
+                elif hasattr(host_perms, "_approval_cards"):
+                    pending_cards = [
+                        c.to_dict()
+                        for c in host_perms._approval_cards.values()
+                        if getattr(c, "status", "") == "pending"
+                    ]
+            except Exception:
+                pending_cards = []
+        res["arbiter"] = (
+            host_arbiter.snapshot().to_dict()
+            if host_arbiter is not None and hasattr(host_arbiter, "snapshot")
+            else {"paused": False, "action_speed": "balanced", "focus_mode": "automatic", "reason": ""}
+        )
+        res["usage"] = (
+            host_usage.snapshot()
+            if host_usage is not None and hasattr(host_usage, "snapshot")
+            else {"usage_pct": 0.0, "estimated_usd": 0.0, "paused": False}
+        )
+        res["dot"] = (
+            host_dot.snapshot()
+            if host_dot is not None and hasattr(host_dot, "snapshot")
+            else {"active_goals": [], "pending_questions": [], "custom_instructions": ""}
+        )
+        res["pending_approvals"] = pending_cards
+        scheme = ""
+        try:
+            app = QApplication.instance()
+            hints = app.styleHints() if app is not None else None
+            cs = hints.colorScheme() if hints is not None and hasattr(hints, "colorScheme") else None
+            if cs is not None:
+                name = str(getattr(cs, "name", "")).lower()
+                if "light" in name:
+                    scheme = "light"
+                elif "dark" in name:
+                    scheme = "dark"
+        except Exception:
+            scheme = ""
+        res["theme"] = self._theme
+        res["color_scheme"] = scheme
+        skill_forge = getattr(host_agent, "skill_forge", None)
+        if skill_forge is not None and hasattr(skill_forge, "list_skills"):
+            try:
+                res["skills_count"] = len(skill_forge.list_skills())
+            except Exception:
+                res["skills_count"] = 0
+        planner = getattr(host_agent, "intelligence_planner", None)
+        if planner is not None and hasattr(planner, "domain_cards"):
+            try:
+                res["domains"] = planner.domain_cards()
+            except Exception:
+                pass
+        pm = getattr(host_agent, "plugin_manager", None)
+        if pm is not None and hasattr(pm, "snapshot"):
+            try:
+                res["plugins_hub"] = pm.snapshot()
+            except Exception:
+                pass
+        hub = getattr(host_agent, "mcp_hub", None) or getattr(self.agent, "mcp_hub", None)
+        if hub is not None and hasattr(hub, "list_server_cards"):
+            try:
+                res["mcp_servers"] = hub.list_server_cards()
+            except Exception:
+                pass
+        res["always_on_top"] = bool(self._always_on_top)
+        try:
+            from core.victor_autopilot import api_key_status
+            res["api_keys"] = api_key_status()
+        except Exception:
+            res["api_keys"] = {"gemini": bool(os.getenv("GEMINI_API_KEY", "").strip())}
+        autopilot = getattr(host_agent, "autopilot", None)
+        if autopilot is not None and hasattr(autopilot, "snapshot"):
+            try:
+                res["autopilot"] = autopilot.snapshot()
+            except Exception:
+                pass
         res.update(self._system_telemetry_cache)
         return res
 
@@ -364,7 +493,7 @@ class VictorOrb(QWidget):
                 on_status_change=on_status,
                 on_subtitle_change=on_subtitle,
                 on_window_mode_change=on_window_mode,
-                on_failover=self._handle_failover,
+                on_failover=self.failover_signal.emit,
             )
         else:
             self.agent = TextProviderBridge(
@@ -386,7 +515,7 @@ class VictorOrb(QWidget):
                     fallback = "openai" if os.getenv("OPENAI_API_KEY") else ""
                     if fallback:
                         print(f"[Victor Orb] Auto-recovering via {fallback}...")
-                        self._handle_failover(fallback)
+                        self.failover_signal.emit(fallback)
                     else:
                         self.status_signal.emit("offline")
                         self.subtitle_signal.emit(f"Gemini API link error: {exc}")
@@ -399,18 +528,28 @@ class VictorOrb(QWidget):
 
     def _handle_failover(self, target_provider: str) -> None:
         """Seamlessly hot-swaps to offline/local provider without restarting the GUI."""
-        print(f"[Victor Orb] Seamless failover initiated: target={target_provider}")
-        self.provider = target_provider.lower().strip()
-        self.status_signal.emit("thinking")
-        self.subtitle_signal.emit(f"Swapping to {self.provider.title()} provider...")
-        self.agent = TextProviderBridge(
-            self.provider,
-            on_status_change=self.status_signal.emit,
-            on_subtitle_change=self.subtitle_signal.emit,
-            on_window_mode_change=self.window_mode_signal.emit,
-        )
-        self.agent_thread = threading.Thread(target=self.agent.start, name="victor-failover-agent", daemon=True)
-        self.agent_thread.start()
+        with self._failover_lock:
+            target = target_provider.lower().strip()
+            if self._stopping or not target:
+                return
+            print(f"[Victor Orb] Seamless failover initiated: target={target}")
+            old_agent = self.agent
+            self.provider = target
+            self.status_signal.emit("thinking")
+            self.subtitle_signal.emit(f"Swapping to {self.provider.title()} provider...")
+            if old_agent is not None:
+                try:
+                    old_agent.stop()
+                except Exception as exc:
+                    print(f"[Victor Orb] Prior agent stop during failover failed: {exc}")
+            self.agent = TextProviderBridge(
+                self.provider,
+                on_status_change=self.status_signal.emit,
+                on_subtitle_change=self.subtitle_signal.emit,
+                on_window_mode_change=self.window_mode_signal.emit,
+            )
+            self.agent_thread = threading.Thread(target=self.agent.start, name="victor-failover-agent", daemon=True)
+            self.agent_thread.start()
 
     def _on_status_change(self, status: str) -> None:
         self.current_state = status if status in {"idle", "listening", "thinking", "speaking", "offline"} else "idle"
@@ -509,7 +648,7 @@ class VictorOrb(QWidget):
             "optimus_prime": "Optimus Prime",
             "megatron": "Megatron",
             "ultron": "Ultron",
-            "jarvis": "JARVIS",
+            "butler": "VICTOR PRIME",
         }
         if profile not in labels:
             self.subtitle_signal.emit("Unknown voice profile.")
@@ -566,6 +705,14 @@ class VictorOrb(QWidget):
         if self.agent and hasattr(self.agent, "set_spoken_language"):
             self.agent.set_spoken_language(language)
 
+    def _base_flags(self, *, tool: bool = False):
+        flags = Qt.FramelessWindowHint
+        if self._always_on_top:
+            flags |= Qt.WindowStaysOnTopHint
+        if tool:
+            flags |= Qt.Tool
+        return flags
+
     def _set_window_mode(self, mode: str) -> None:
         if self._stopping:
             return
@@ -581,7 +728,45 @@ class VictorOrb(QWidget):
             self._run_web_state()
             return
 
-        if normalized in {"windowed", "expanded"}:
+        if normalized in {"orb_window", "big_orb", "orb_studio", "full_orb", "orb"}:
+            self.window_mode = "orb_window"
+            if self.isFullScreen():
+                self.showNormal()
+            self.setMinimumSize(500, 500)
+            self.setMaximumSize(700, 720)
+            self.clearMask()
+            self.subtitle_label.hide()
+            self.setWindowFlags(self._base_flags(tool=True))
+            screen = QApplication.primaryScreen().availableGeometry()
+            width = min(620, max(520, screen.width() - 40))
+            height = min(610, max(520, screen.height() - 48))
+            x = screen.x() + (screen.width() - width) // 2
+            y = screen.y() + (screen.height() - height) // 2
+            self.setGeometry(x, y, width, height)
+            self.web_view.show()
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        elif normalized in {"dropdown", "menu"}:
+            self.window_mode = "dropdown"
+            if self.isFullScreen():
+                self.showNormal()
+            self.setMinimumSize(540, 260)
+            self.setMaximumSize(780, 420)
+            self.clearMask()
+            self.subtitle_label.hide()
+            self.setWindowFlags(self._base_flags(tool=True))
+            screen = QApplication.primaryScreen().availableGeometry()
+            width = min(720, max(560, screen.width() - 32))
+            height = min(340, max(280, screen.height() - 60))
+            x = screen.x() + (screen.width() - width) // 2
+            y = screen.y() + 18
+            self.setGeometry(x, y, width, height)
+            self.web_view.show()
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        elif normalized in {"windowed", "expanded"}:
             if self.window_mode == "compact":
                 self._compact_geometry = self.geometry()
             self.window_mode = "windowed"
@@ -592,7 +777,7 @@ class VictorOrb(QWidget):
             self.setMaximumSize(16777215, 16777215)
             self.clearMask()
             self.subtitle_label.hide()
-            self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            self.setWindowFlags(self._base_flags(tool=False))
             avail = QApplication.primaryScreen().availableGeometry()
             w = min(1240, max(860, avail.width() - 80))
             h = min(760, max(580, avail.height() - 80))
@@ -612,11 +797,30 @@ class VictorOrb(QWidget):
             self.setMaximumSize(16777215, 16777215)
             self.clearMask()
             self.subtitle_label.hide()
-            self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            self.setWindowFlags(self._base_flags(tool=False))
             screen = QApplication.primaryScreen().geometry()
             self.setGeometry(screen)
             self.web_view.show()
             self.showFullScreen()
+            self.raise_()
+            self.activateWindow()
+        elif normalized in {"expanded_pill", "pill_open", "dashboard", "panel"}:
+            self.window_mode = "expanded_pill"
+            if self.isFullScreen():
+                self.showNormal()
+            self.setMinimumSize(560, 340)
+            self.setMaximumSize(800, 760)
+            self.clearMask()
+            self.subtitle_label.hide()
+            self.setWindowFlags(self._base_flags(tool=True))
+            screen = QApplication.primaryScreen().availableGeometry()
+            width = min(748, max(580, screen.width() - 32))
+            height = min(700, max(460, screen.height() - 40))
+            x = screen.x() + (screen.width() - width) // 2
+            y = screen.y() + 18
+            self.setGeometry(x, y, width, height)
+            self.web_view.show()
+            self.show()
             self.raise_()
             self.activateWindow()
         else:
@@ -624,31 +828,29 @@ class VictorOrb(QWidget):
             self.window_mode = "compact"
             if was_fullscreen:
                 self.showNormal()
-            self.hide()
-            self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+            self.setWindowFlags(self._base_flags(tool=True))
+            screen = QApplication.primaryScreen().availableGeometry()
+            width = min(748, max(540, screen.width() - 32))
+            height = 96
             if self._compact_geometry is None:
-                screen = QApplication.primaryScreen().availableGeometry()
-                width = min(360, max(280, screen.width() - 32))
-                height = width
                 self._compact_geometry = QRect(
-                    screen.right() - width - 24,
-                    screen.bottom() - height - 48,
+                    screen.x() + (screen.width() - width) // 2,
+                    screen.y() + 18,
                     width,
                     height,
                 )
+            else:
+                self._compact_geometry = QRect(self._compact_geometry.x(), self._compact_geometry.y(), width, height)
             g = self._compact_geometry
-            self.setFixedSize(g.width(), g.height())
-            self.move(g.x(), g.y())
+            self.setMinimumSize(420, 84)
+            self.setMaximumSize(760, 120)
             self.setGeometry(g)
-            self._apply_compact_shape()
+            self.clearMask()
+            self.subtitle_label.hide()
             self.web_view.show()
-            self.subtitle_label.show()
-            self.subtitle_label.setGeometry(16, self.height() - 58, self.width() - 32, 50)
             self.showNormal()
             self.show()
             self.raise_()
-            self.activateWindow()
-            QTimer.singleShot(80, lambda: self.window_mode == "compact" and (self.setMinimumSize(220, 220), self.setMaximumSize(16777215, 16777215), self._apply_compact_shape()))
         self._run_web_state()
 
     def mousePressEvent(self, event) -> None:
@@ -731,7 +933,7 @@ class VictorOrb(QWidget):
     def eventFilter(self, watched, event) -> bool:
         """Handle global window keys, then move only the compact circular window."""
         if event.type() == QEvent.Type.KeyPress:
-            if event.key() == Qt.Key_Escape:
+            if event.key() == Qt.Key_Escape and self.window_mode == "compact":
                 self.hide_to_background()
                 event.accept()
                 return True
@@ -779,20 +981,12 @@ class VictorOrb(QWidget):
         return super().eventFilter(watched, event)
 
     def _apply_compact_shape(self) -> None:
-        """Apply a smooth circular boundary in compact mode so Victor is a perfect, non-bounded floating orb without any square box."""
-        if self.window_mode == "compact":
-            size = min(self.width(), self.height())
-            x = (self.width() - size) // 2
-            y = (self.height() - size) // 2
-            self.setMask(QRegion(x, y, size, size, QRegion.RegionType.Ellipse))
-        else:
-            self.clearMask()
+        """Keep the floating pill unclipped (rounded glass rendered in CSS)."""
+        self.clearMask()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._apply_compact_shape()
-        if hasattr(self, "subtitle_label") and self.window_mode == "compact":
-            self.subtitle_label.setGeometry(16, self.height() - 58, self.width() - 32, 50)
 
     def _setup_system_tray(self) -> None:
         self.tray_icon = QSystemTrayIcon(self)
@@ -806,10 +1000,10 @@ class VictorOrb(QWidget):
         show_action = QAction("Show VICTOR", self)
         show_action.triggered.connect(self.show_from_background)
         tray_menu.addAction(show_action)
-        cockpit_action = QAction("Open Tactical Cockpit HUD (F11)", self)
-        cockpit_action.triggered.connect(lambda: self._set_window_mode("maximized"))
-        tray_menu.addAction(cockpit_action)
-        compact_action = QAction("Compact Neural Energy Orb", self)
+        pill_open_action = QAction("Open VICTOR Drawer", self)
+        pill_open_action.triggered.connect(lambda: self._set_window_mode("expanded_pill"))
+        tray_menu.addAction(pill_open_action)
+        compact_action = QAction("Compact Floating Pill", self)
         compact_action.triggered.connect(lambda: self._set_window_mode("compact"))
         tray_menu.addAction(compact_action)
         hide_action = QAction("Hide to Tray", self)
@@ -835,10 +1029,10 @@ class VictorOrb(QWidget):
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key_F11:
-            self._set_window_mode("compact" if self.window_mode == "maximized" else "maximized")
+            self._set_window_mode("compact" if self.window_mode == "expanded_pill" else "expanded_pill")
             return
         if event.key() == Qt.Key_Escape:
-            if self.window_mode == "maximized":
+            if self.window_mode == "expanded_pill" or self.window_mode == "maximized":
                 self._set_window_mode("compact")
                 return
             self.hide_to_background()
@@ -851,7 +1045,6 @@ class VictorOrb(QWidget):
         self._stopping = True
         self._web_ready = False
         self._state_timer.stop()
-        self.anim_timer.stop()
         if self.agent:
             try:
                 self.agent.stop()
@@ -865,12 +1058,14 @@ class VictorOrb(QWidget):
 
     def _on_approve_action(self, request_id: str, persistent: bool = False) -> None:
         try:
-            from core.permissions import ApprovalAction, PermissionManager
+            from core.permissions import ApprovalAction
             pm = (
                 getattr(self.agent, "permissions", None)
                 or getattr(self.agent, "permission_manager", None)
-                or PermissionManager()
             )
+            if pm is None:
+                print(f"[Victor Orb] No active permission manager to approve {request_id}")
+                return
             action = ApprovalAction.ALWAYS_ALLOW if persistent else ApprovalAction.ALLOW_ONCE
             pm.resolve_approval(request_id, action, reason="Approved via Web HUD")
         except Exception as e:
@@ -878,29 +1073,190 @@ class VictorOrb(QWidget):
 
     def _on_reject_action(self, request_id: str, reason: str = "") -> None:
         try:
-            from core.permissions import ApprovalAction, PermissionManager
+            from core.permissions import ApprovalAction
             pm = (
                 getattr(self.agent, "permissions", None)
                 or getattr(self.agent, "permission_manager", None)
-                or PermissionManager()
             )
+            if pm is None:
+                print(f"[Victor Orb] No active permission manager to reject {request_id}")
+                return
             pm.resolve_approval(request_id, ApprovalAction.REJECT, reason=reason or "Rejected via Web HUD")
         except Exception as e:
             print(f"[Victor Orb] Error rejecting approval {request_id}: {e}")
+
+    def _host_agent(self):
+        return getattr(self.agent, "host_agent", None) or self.agent
+
+    def _on_set_action_speed(self, speed: str) -> None:
+        arbiter = getattr(self._host_agent(), "input_arbiter", None)
+        if arbiter is not None:
+            arbiter.set_action_speed(speed)
+        self._run_web_state()
+
+    def _on_set_focus_mode(self, mode: str) -> None:
+        arbiter = getattr(self._host_agent(), "input_arbiter", None)
+        if arbiter is not None:
+            arbiter.set_focus_mode(mode)
+        self._run_web_state()
+
+    def _on_resume_control(self) -> None:
+        arbiter = getattr(self._host_agent(), "input_arbiter", None)
+        if arbiter is not None:
+            arbiter.resume()
+        self._run_web_state()
+
+    def _on_answer_dot_question(self, question_id: str, answer: str) -> None:
+        dot = getattr(self._host_agent(), "dot_engine", None)
+        if dot is not None:
+            dot.answer_question(question_id, answer)
+        self._send_text(f"Regarding your question: {answer}")
+        self._run_web_state()
+
+    def _on_add_dot_goal(self, title: str) -> None:
+        dot = getattr(self._host_agent(), "dot_engine", None)
+        if dot is not None:
+            dot.add_goal(title)
+        self._run_web_state()
+
+    def _on_ack_usage_pause(self) -> None:
+        usage = getattr(self._host_agent(), "usage_meter", None)
+        if usage is not None:
+            usage.acknowledge_pause()
+        self._run_web_state()
+
+    def _on_save_custom_instructions(self, text: str) -> None:
+        dot = getattr(self._host_agent(), "dot_engine", None)
+        if dot is not None:
+            dot.set_custom_instructions(text)
+        self._run_web_state()
+
+    def _on_clear_overlay(self) -> None:
+        overlay = getattr(self._host_agent(), "overlay_state", None)
+        if overlay is not None:
+            overlay.clear()
+        self._run_web_state()
+
+    def _on_set_theme(self, theme: str) -> None:
+        cleaned = (theme or "auto").strip().lower()
+        if cleaned in {"auto", "obsidian", "arc", "daylight"}:
+            self._theme = cleaned
+        self._run_web_state()
+
+    def _on_toggle_plugin(self, plugin_id: str, enabled: bool) -> None:
+        pm = getattr(self._host_agent(), "plugin_manager", None)
+        if pm is not None:
+            pm.set_plugin_enabled(plugin_id, enabled)
+        self._run_web_state()
+
+    def _on_set_plugin_policy(self, plugin_id: str, policy: str) -> None:
+        pm = getattr(self._host_agent(), "plugin_manager", None)
+        if pm is not None:
+            pm.set_plugin_policy(plugin_id, policy)
+        self._run_web_state()
+
+    def _on_add_custom_plugin(self, payload_json: str) -> None:
+        pm = getattr(self._host_agent(), "plugin_manager", None)
+        if pm is not None:
+            try:
+                data = json.loads(payload_json or "{}")
+                if isinstance(data, dict):
+                    pm.add_custom_plugin(
+                        name=str(data.get("name", "")),
+                        category=str(data.get("category", "data_automation")),
+                        description=str(data.get("description", "")),
+                        endpoint_url=str(data.get("endpoint_url", "")),
+                        required_env=list(data.get("required_env") or []),
+                        auto_policy=str(data.get("auto_policy", "draft")),
+                    )
+            except Exception:
+                pass
+        self._run_web_state()
+
+    def _on_set_global_auto_analyze(self, enabled: bool) -> None:
+        pm = getattr(self._host_agent(), "plugin_manager", None)
+        if pm is not None:
+            pm.set_global_auto_analyze(enabled)
+        self._run_web_state()
+
+    def _on_analyze_plugin_event(self, plugin_id: str, event_type: str, content: str, sender: str) -> None:
+        ar = getattr(self._host_agent(), "auto_responder", None)
+        if ar is not None:
+            ar.analyze_and_respond(plugin_id, event_type, content, sender=sender)
+        self._run_web_state()
+
+    def _on_toggle_mcp_server(self, name: str, enabled: bool) -> None:
+        hub = getattr(self._host_agent(), "mcp_hub", None) or getattr(self.agent, "mcp_hub", None)
+        if hub is not None and hasattr(hub, "set_server_enabled"):
+            hub.set_server_enabled(name, enabled)
+        self._run_web_state()
+
+    def _on_add_mcp_server(self, payload_json: str) -> None:
+        hub = getattr(self._host_agent(), "mcp_hub", None) or getattr(self.agent, "mcp_hub", None)
+        if hub is not None and hasattr(hub, "save_server_config"):
+            try:
+                data = json.loads(payload_json or "{}")
+                if isinstance(data, dict):
+                    hub.save_server_config(
+                        name=str(data.get("name", "")),
+                        transport=str(data.get("transport", "stdio")),
+                        command=str(data.get("command", "")),
+                        args=list(data.get("args") or []),
+                        url=str(data.get("url", "")),
+                        description=str(data.get("description", "")),
+                        env_keys=list(data.get("env_keys") or []),
+                        enabled=bool(data.get("enabled", True)),
+                    )
+            except Exception:
+                pass
+        self._run_web_state()
+
+    def _on_remove_mcp_server(self, name: str) -> None:
+        hub = getattr(self._host_agent(), "mcp_hub", None) or getattr(self.agent, "mcp_hub", None)
+        if hub is not None and hasattr(hub, "remove_server"):
+            hub.remove_server(name)
+        self._run_web_state()
+
+    def _on_set_always_on_top(self, enabled: bool) -> None:
+        self._always_on_top = bool(enabled)
+        self._set_window_mode(self.window_mode or "compact")
+
+    def _on_set_autonomy_mode(self, mode: str) -> None:
+        autopilot = getattr(self._host_agent(), "autopilot", None)
+        if autopilot is not None and hasattr(autopilot, "set_mode"):
+            autopilot.set_mode(mode)
+        self._run_web_state()
+
+    def _on_run_victor_briefing(self) -> None:
+        autopilot = getattr(self._host_agent(), "autopilot", None)
+        if autopilot is not None and hasattr(autopilot, "run_cycle"):
+            autopilot.run_cycle()
+        self._run_web_state()
+
+    def _on_save_api_key(self, key_name: str, value: str) -> None:
+        from core.victor_autopilot import save_api_key_to_env
+
+        res = save_api_key_to_env(key_name, value)
+        if res.get("ok"):
+            self.subtitle = f"{res['key']} saved securely to local .env."
+        else:
+            self.subtitle = f"API key error: {res.get('error', 'invalid key')}"
+        self.subtitle_signal.emit(self.subtitle)
+        self._run_web_state()
 
     def closeEvent(self, event) -> None:
         self._quit()
         event.accept()
 
 
-def main(provider: str = "gemini", initial_mode: str = "maximized") -> None:
+def main(provider: str = "gemini", initial_mode: str = "compact") -> None:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("victor")
     app.setApplicationDisplayName("VICTOR AI")
-    app.setDesktopFileName("victor.desktop")
+    app.setDesktopFileName("victor-ai.desktop")
 
     icon_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "interface", "web", "assets", "victor_icon.png")
     if os.path.exists(icon_path):

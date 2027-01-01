@@ -175,8 +175,16 @@ class AsterPhoneBridge:
 
     def send_sms(self, recipient: str, message: str) -> dict[str, Any]:
         """Dispatches an SMS message through the Android phone via Aster."""
+        import re
+        import shlex
+
+        clean_recipient = str(recipient or "").strip()
+        clean_message = str(message or "").replace("\r", " ").replace("\n", " ").replace("\x00", "")
+        if not re.fullmatch(r"[+0-9*# \-()]{3,32}", clean_recipient):
+            return {"status": "error", "error": "Invalid SMS recipient format."}
+
         url = f"{self.phone_url}/api/sms/send"
-        data_bytes = json.dumps({"recipient": recipient, "message": message}).encode("utf-8")
+        data_bytes = json.dumps({"recipient": clean_recipient, "message": clean_message}).encode("utf-8")
         try:
             req = urllib.request.Request(
                 url,
@@ -191,26 +199,39 @@ class AsterPhoneBridge:
         except Exception:
             pass
 
-        # Fallback via ADB if available
+        # Fallback via ADB if available; quote arguments because adb shell executes via remote /bin/sh
         if shutil.which("adb"):
             try:
-                cmd = ["adb", "shell", "service", "call", "isms", "7", "i32", "0", "s16", "com.android.mms", "s16", recipient, "s16", "null", "s16", message, "s16", "null", "s16", "null"]
+                cmd = [
+                    "adb", "shell", "service", "call", "isms", "7",
+                    "i32", "0",
+                    "s16", "com.android.mms",
+                    "s16", shlex.quote(clean_recipient),
+                    "s16", "null",
+                    "s16", shlex.quote(clean_message),
+                    "s16", "null",
+                    "s16", "null",
+                ]
                 subprocess.run(cmd, capture_output=True, timeout=5)
-                return {"status": "success", "source": "adb_intent", "message": f"SMS dispatched to {recipient} via ADB bridge."}
+                return {"status": "success", "source": "adb_intent", "message": f"SMS dispatched to {clean_recipient} via ADB bridge."}
             except Exception:
                 pass
 
         return {
             "status": "staged",
             "source": "local_outbox",
-            "recipient": recipient,
-            "message": message,
+            "recipient": clean_recipient,
+            "message": clean_message,
             "note": "Aster MCP offline. SMS staged in local outbox for transmission upon mobile reconnect.",
         }
 
     def read_recent_sms(self, limit: int = 5) -> dict[str, Any]:
         """Reads recent SMS conversations from phone via Aster."""
-        url = f"{self.phone_url}/api/sms/inbox?limit={limit}"
+        try:
+            safe_limit = max(1, min(int(limit), 100))
+        except (TypeError, ValueError):
+            safe_limit = 5
+        url = f"{self.phone_url}/api/sms/inbox?limit={safe_limit}"
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Victor-AI-Agent"})
             with urllib.request.urlopen(req, timeout=3) as resp:

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # VICTOR NTFS Mount Repair Script
-# Resolves read-only NTFS mounts on secondary drives (/run/media/amkc/DATA and /run/media/amkc/GAMES)
+# Resolves read-only NTFS mounts on secondary drives (/run/media/${USER}/DATA and /run/media/${USER}/GAMES)
 # caused by Windows Fast Startup / Hybrid Hibernation dirty flag.
 
 set -e
 
 echo "=== VICTOR NTFS Drive Repair Utility ==="
 
-DATA_DEV="/dev/nvme0n1p7"
-DATA_MNT="/run/media/amkc/DATA"
-GAMES_DEV="/dev/nvme0n1p6"
-GAMES_MNT="/run/media/amkc/GAMES"
+DATA_DEV="${VICTOR_DATA_DEV:-/dev/nvme0n1p7}"
+DATA_MNT="${VICTOR_DATA_MNT:-/run/media/${USER}/DATA}"
+GAMES_DEV="${VICTOR_GAMES_DEV:-/dev/nvme0n1p6}"
+GAMES_MNT="${VICTOR_GAMES_MNT:-/run/media/${USER}/GAMES}"
 
 repair_drive() {
     local dev="$1"

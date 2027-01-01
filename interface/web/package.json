@@ -1,15 +1,14 @@
 {
   "name": "victor-web",
   "version": "2.0.0",
-  "description": "VICTOR Web Interface - 3D Orb, Camera & Gesture Controls",
+  "description": "VICTOR Web Interface - Arc-Aurora Orb, Companion Shell & Gesture Controls",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "check": "node --check app.js && node --check gestures.js && node --check orb.js",
+    "check": "node --check app.js && node --check aurora_orb.js && node --check gestures.js && node --check orb.js",
     "typecheck": "tsc --noEmit --target ES2020 --module ESNext --moduleResolution bundler --lib ES2020,DOM orb.ts"
   },
   "dependencies": {
-    "@esbuild/linux-x64": "^0.28.2",
     "@mediapipe/tasks-vision": "0.10.35",
     "three": "^0.160.0"
   },

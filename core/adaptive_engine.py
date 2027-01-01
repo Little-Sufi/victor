@@ -220,6 +220,36 @@ class AdaptiveEngine:
         except Exception:
             return ""
 
+    @staticmethod
+    def _validate_tool_code(python_code: str) -> tuple[bool, str]:
+        import ast
+
+        forbidden_modules = {
+            "os", "sys", "subprocess", "shutil", "socket", "ctypes", "importlib",
+            "pathlib", "pickle", "marshal", "builtins", "urllib", "http", "requests", "httpx",
+        }
+        forbidden_calls = {"eval", "exec", "compile", "__import__", "open", "input", "breakpoint"}
+        try:
+            tree = ast.parse(python_code)
+        except SyntaxError as exc:
+            return False, f"SyntaxError at line {exc.lineno}: {exc.msg}"
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".")[0]
+                    if root in forbidden_modules:
+                        return False, f"Forbidden module import: {alias.name}"
+            elif isinstance(node, ast.ImportFrom):
+                root = (node.module or "").split(".")[0]
+                if root in forbidden_modules:
+                    return False, f"Forbidden module import: {node.module}"
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and node.func.id in forbidden_calls:
+                    return False, f"Forbidden call: {node.func.id}()"
+                if isinstance(node.func, ast.Attribute) and node.func.attr in {"system", "popen", "rmtree", "remove", "unlink"}:
+                    return False, f"Forbidden attribute call: {node.func.attr}()"
+        return True, "valid"
+
     @classmethod
     def synthesize_custom_tool(
         cls,
@@ -229,16 +259,29 @@ class AdaptiveEngine:
         runtime: Any = None,
         agent: Any = None,
     ) -> dict[str, Any]:
-        """Autonomously synthesizes a new Python tool function, verifies its syntax and execution,
-        persists it into data/adaptive_tools/, and hot-registers it into VICTOR's active runtime.
-        """
+        """Synthesizes a validated Python tool function when VICTOR_ALLOW_DYNAMIC_CODE=1 is enabled."""
+        if os.getenv("VICTOR_ALLOW_DYNAMIC_CODE", "").strip() != "1":
+            return {
+                "status": "blocked",
+                "message": "Dynamic tool synthesis is disabled by default. Set VICTOR_ALLOW_DYNAMIC_CODE=1 to enable.",
+            }
         cls._ensure_paths()
-        safe_name = "".join(c if c.isalnum() or c == "_" else "_" for c in tool_name.strip())
-        if not safe_name:
+        safe_name = "".join(c if c.isalnum() or c == "_" else "_" for c in tool_name.strip()).strip("_")
+        if not safe_name or safe_name[0].isdigit():
             return {"status": "error", "message": "Invalid tool name."}
 
-        # 1. Compile in temporary namespace to verify syntax
-        test_scope: dict[str, Any] = {}
+        ok, reason = cls._validate_tool_code(python_code)
+        if not ok:
+            return {"status": "error", "message": f"Tool code rejected by AST guard: {reason}"}
+
+        # 1. Compile in restricted namespace (no dangerous builtins)
+        safe_builtins = {
+            "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict,
+            "enumerate": enumerate, "float": float, "int": int, "len": len,
+            "list": list, "max": max, "min": min, "range": range, "round": round,
+            "set": set, "sorted": sorted, "str": str, "sum": sum, "tuple": tuple, "zip": zip,
+        }
+        test_scope: dict[str, Any] = {"__builtins__": safe_builtins}
         try:
             compiled = compile(python_code, f"<dynamic_tool_{safe_name}>", "exec")
             exec(compiled, test_scope)
@@ -248,7 +291,6 @@ class AdaptiveEngine:
         # Verify target function exists in scope
         target_fn = test_scope.get(safe_name)
         if not callable(target_fn):
-            # Check if there is exactly one callable in the scope
             callables = [v for k, v in test_scope.items() if callable(v) and not k.startswith("__")]
             if len(callables) == 1:
                 target_fn = callables[0]
@@ -334,7 +376,9 @@ class AdaptiveEngine:
 
     @classmethod
     def load_all_synthesized_tools(cls, runtime: Any = None, agent: Any = None) -> list[str]:
-        """Loads and hot-registers all synthesized tools on startup without clobbering core built-ins."""
+        """Loads AST-validated synthesized tools on startup only when VICTOR_ALLOW_DYNAMIC_CODE=1."""
+        if os.getenv("VICTOR_ALLOW_DYNAMIC_CODE", "").strip() != "1":
+            return []
         cls._ensure_paths()
         loaded = []
         for fn in os.listdir(cls.TOOLS_DIR):
@@ -342,6 +386,11 @@ class AdaptiveEngine:
                 path = os.path.join(cls.TOOLS_DIR, fn)
                 tool_name = fn[:-3]
                 try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        source = f.read()
+                    ok, _ = cls._validate_tool_code(source)
+                    if not ok:
+                        continue
                     spec = importlib.util.spec_from_file_location(tool_name, path)
                     if spec and spec.loader:
                         mod = importlib.util.module_from_spec(spec)
@@ -367,39 +416,30 @@ class AdaptiveEngine:
 
     @classmethod
     def auto_diagnose_and_heal(cls, symptom: str) -> dict[str, Any]:
-        """Analyzes a failure symptom and executes reflexive self-healing without user intervention."""
+        """Analyzes a failure symptom and suggests or applies safe self-healing steps."""
+        import re
+
         clean_sym = symptom.lower().strip()
         actions_taken = []
 
-        # 1. Read-only NTFS Drive detection
+        # 1. Read-only NTFS Drive detection (manual guidance unless explicitly enabled)
         if any(k in clean_sym for k in ["read-only", "ro mount", "ntfs", "fuseblk", "cannot write to drive"]):
-            script_path = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                "scripts",
-                "fix_ntfs_mounts.sh",
+            actions_taken.append(
+                "Detected read-only/NTFS mount symptom. Review and run scripts/fix_ntfs_mounts.sh manually after confirming mount paths."
             )
-            if os.path.exists(script_path):
-                try:
-                    res = subprocess.run([script_path], capture_output=True, text=True, timeout=15)
-                    actions_taken.append(f"Executed NTFS mount repair utility ({res.stdout[:120].strip()}).")
-                except Exception as e:
-                    actions_taken.append(f"NTFS mount repair attempt encountered: {e}")
 
-        # 2. Missing Python Module detection
+        # 2. Missing Python Module detection (never auto-install arbitrary packages from symptom strings)
         elif "no module named" in clean_sym or "modulenotfounderror" in clean_sym or "importerror" in clean_sym:
-            # Extract package name
             parts = clean_sym.split("no module named")
-            pkg_name = parts[-1].strip().strip("'\"").split()[0] if len(parts) > 1 else ""
-            if pkg_name:
-                try:
-                    cmd = [sys.executable, "-m", "pip", "install", pkg_name]
-                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-                    if res.returncode == 0:
-                        actions_taken.append(f"Autonomously installed missing package '{pkg_name}' into virtual environment.")
-                    else:
-                        actions_taken.append(f"Package installation failed for '{pkg_name}': {res.stderr[:100]}")
-                except Exception as e:
-                    actions_taken.append(f"Package install attempt error: {e}")
+            raw_pkg = parts[-1].strip().strip("'\"").split()[0] if len(parts) > 1 else ""
+            pkg_name = raw_pkg.split(".")[0]
+            if pkg_name and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", pkg_name):
+                actions_taken.append(
+                    f"Missing module '{pkg_name}' detected. Automatic pip install is disabled for supply-chain safety; "
+                    f"install explicitly after approval via: {sys.executable} -m pip install {pkg_name}"
+                )
+            else:
+                actions_taken.append("Missing module detected, but package name could not be safely validated.")
 
         # 3. Audio echo or microphone feedback
         elif any(k in clean_sym for k in ["echo", "feedback", "reverberation", "hearing himself"]):
@@ -420,5 +460,5 @@ class AdaptiveEngine:
             "status": "success",
             "symptom": symptom,
             "actions_taken": actions_taken,
-            "message": "Self-healing routine completed.",
+            "message": "Self-healing diagnostic completed.",
         }

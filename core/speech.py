@@ -185,13 +185,21 @@ class FixedVoiceOutput:
             if self._stopped:
                 return 0
             self._stream_counter += 1
-            self._stream_depth += 1
-            return self._stream_counter
+            sid = self._stream_counter
+            if not hasattr(self, "_active_streams"):
+                self._active_streams: set[int] = set()
+            self._active_streams.add(sid)
+            self._stream_depth = len(self._active_streams)
+            return sid
 
     def end_stream(self, stream_id: int | None = None) -> None:
         """Close a streamed utterance after its final queued chunk."""
         with self._state_lock:
-            if self._stream_depth:
+            active_streams = getattr(self, "_active_streams", None)
+            if active_streams is not None and stream_id is not None:
+                active_streams.discard(stream_id)
+                self._stream_depth = len(active_streams)
+            elif self._stream_depth:
                 self._stream_depth -= 1
             should_idle = self._stream_depth == 0 and self._queue.empty() and self._current_cancel is None
         if should_idle:
@@ -223,10 +231,8 @@ class FixedVoiceOutput:
             chunks = [str(text).strip()]
         profile_key = _profile_key(profile)
         with self._state_lock:
-            if self._stopped:
+            if self._stopped or self._muted:
                 return False
-            if self._muted:
-                return True
             # qsize is advisory, but the subsequent put_nowait still makes the
             # bounded guarantee authoritative in the presence of the worker.
             # Streamed replies use bounded backpressure instead of rejecting a
@@ -330,6 +336,7 @@ class FixedVoiceOutput:
                 cancel_event = threading.Event()
                 self._current_cancel = cancel_event
             backend: SpeechBackend | None = None
+            spoke_any = False
             try:
                 backend = self._ensure_backend()
                 with self._state_lock:
@@ -337,6 +344,7 @@ class FixedVoiceOutput:
                 if not valid:
                     continue
                 self._set_speaking(True)
+                spoke_any = True
                 backend.speak(item.text, item.profile, cancel_event)
             except Exception as exc:  # a backend must not kill the queue thread
                 self._notify_error(exc)
@@ -349,9 +357,8 @@ class FixedVoiceOutput:
                     self._safe_backend_stop(backend)
                 with self._state_lock:
                     self._current_cancel = None
-                with self._state_lock:
                     keep_open = (self._stream_depth > 0 or not self._queue.empty()) and not self._stopped
-                if not keep_open:
+                if spoke_any and not keep_open:
                     # Keep the local mic gate closed for the short acoustic
                     # tail after the last buffer reaches the backend.
                     deadline = time.monotonic() + self._acoustic_tail
@@ -363,8 +370,8 @@ class FixedVoiceOutput:
                         time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
                     if not keep_open:
                         self._set_speaking(False)
-            if not self._stopped and not self.speaking:
-                self._notify_status("idle")
+                elif not spoke_any and not keep_open and self.speaking:
+                    self._set_speaking(False)
 
     def _close_backend(self) -> None:
         backend = self._backend
@@ -524,8 +531,89 @@ def _select_backend() -> SpeechBackend:
         else:
             reasons.append("Windows SAPI is available only on Windows.")
 
+    if requested in {"auto", "system", "say", "espeak"}:
+        import shutil
+        import sys
+        if sys.platform == "darwin" and shutil.which("say"):
+            return _SubprocessTTSBackend("say")
+        if sys.platform.startswith("linux"):
+            for cmd in ("spd-say", "espeak-ng", "espeak"):
+                if shutil.which(cmd):
+                    return _SubprocessTTSBackend(cmd)
+        reasons.append("No system CLI TTS binary (say, spd-say, espeak-ng) found.")
+
     detail = "; ".join(reasons) or "no backend was configured"
     raise SpeechBackendUnavailable(f"No speech backend is available: {detail}")
+
+
+class _SubprocessTTSBackend:
+    """Interruptible local system TTS fallback for macOS (say) and Linux (spd-say/espeak-ng)."""
+
+    def __init__(self, binary: str) -> None:
+        self._binary = binary
+        self._lock = threading.Lock()
+        self._proc: Any | None = None
+        self._cancel_requested = threading.Event()
+
+    def _build_argv(self, text: str, profile: str) -> list[str]:
+        rate_mod = 0
+        key = _profile_key(profile)
+        if key in {"optimus_prime", "megatron"}:
+            rate_mod = -10
+        if self._binary == "say":
+            wpm = max(130, 185 + rate_mod)
+            return ["say", "-r", str(wpm), "--", text]
+        if self._binary == "spd-say":
+            return ["spd-say", "--wait", "-r", str(rate_mod), "--", text]
+        # espeak-ng / espeak
+        wpm = max(120, 165 + rate_mod)
+        return [self._binary, "-s", str(wpm), "--", text]
+
+    def speak(self, text: str, profile: str, cancel_event: threading.Event) -> None:
+        import subprocess
+        self._cancel_requested.clear()
+        if cancel_event.is_set() or not text.strip():
+            return
+        argv = self._build_argv(text, profile)
+        with self._lock:
+            self._proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            proc = self._proc
+        try:
+            while proc.poll() is None:
+                if cancel_event.is_set() or self._cancel_requested.is_set():
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    return
+                time.sleep(0.02)
+        finally:
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
+
+    def request_stop(self) -> None:
+        self._cancel_requested.set()
+        with self._lock:
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def stop(self) -> None:
+        self.request_stop()
+
+    close = stop
 
 
 class _KokoroBackend:
@@ -554,25 +642,32 @@ class _KokoroBackend:
             raise SpeechBackendUnavailable("sounddevice is required for Kokoro playback")
         self._cancel_requested.clear()
         voice = os.getenv("VICTOR_KOKORO_VOICE") or self._VOICES.get(_profile_key(profile), "am_adam")
-        samples, sample_rate = self._kokoro.create(text, voice=voice, speed=1.0, lang="en-us")
-        pcm = np.clip(np.asarray(samples, dtype=np.float32) * 32767.0, -32768, 32767).astype(np.int16).tobytes()
-        bytes_per_chunk = max(2, int(sample_rate * 0.020) * 2)
-        for offset in range(0, len(pcm), bytes_per_chunk):
+        try:
+            speed = max(0.6, min(1.8, float(os.getenv("VICTOR_KOKORO_SPEED", "1.0"))))
+        except ValueError:
+            speed = 1.0
+        for sentence in (chunk_sentences(text) or [text]):
             if cancel_event.is_set() or self._cancel_requested.is_set():
                 return
-            part = pcm[offset:offset + bytes_per_chunk]
-            with self._lock:
-                if self._stream is None or self._stream_rate != sample_rate:
-                    self._close_stream_locked()
-                    options = {"samplerate": sample_rate, "channels": 1, "dtype": "int16", "blocksize": 0}
-                    device = _configured_output_device()
-                    if device is not None:
-                        options["device"] = device
-                    self._stream = sounddevice.RawOutputStream(**options)
-                    self._stream.start()
-                    self._stream_rate = sample_rate
-                if self._stream is not None:
-                    self._stream.write(part)
+            samples, sample_rate = self._kokoro.create(sentence, voice=voice, speed=speed, lang="en-us")
+            pcm = np.clip(np.asarray(samples, dtype=np.float32) * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+            bytes_per_chunk = max(2, int(sample_rate * 0.020) * 2)
+            for offset in range(0, len(pcm), bytes_per_chunk):
+                if cancel_event.is_set() or self._cancel_requested.is_set():
+                    return
+                part = pcm[offset:offset + bytes_per_chunk]
+                with self._lock:
+                    if self._stream is None or self._stream_rate != sample_rate:
+                        self._close_stream_locked()
+                        options = {"samplerate": sample_rate, "channels": 1, "dtype": "int16", "blocksize": 0}
+                        device = _configured_output_device()
+                        if device is not None:
+                            options["device"] = device
+                        self._stream = sounddevice.RawOutputStream(**options)
+                        self._stream.start()
+                        self._stream_rate = sample_rate
+                    if self._stream is not None:
+                        self._stream.write(part)
 
     def stop(self) -> None:
         self._cancel_requested.set()
@@ -693,6 +788,7 @@ class _ElevenLabsBackend:
         self._api_key = api_key
         self._default_voice_id = default_voice_id
         self._stream: Any | None = None
+        self._client: Any | None = None
         self._lock = threading.Lock()
         self._cancel_requested = threading.Event()
 
@@ -706,7 +802,12 @@ class _ElevenLabsBackend:
         params = {"output_format": "pcm_22050"}
         headers = {"xi-api-key": self._api_key, "accept": "audio/pcm"}
         self._cancel_requested.clear()
-        with httpx.stream(
+        with self._lock:
+            if self._client is None:
+                self._client = httpx.Client(timeout=60.0)
+            client = self._client
+        pending_byte = b""
+        with client.stream(
             "POST", url, params=params, headers=headers,
             json={"text": text, "model_id": os.getenv("ELEVENLABS_MODEL_ID", "eleven_turbo_v2_5")},
             timeout=60.0,
@@ -727,9 +828,14 @@ class _ElevenLabsBackend:
                 if cancel_event.is_set() or self._cancel_requested.is_set():
                     return
                 if data:
-                    with self._lock:
-                        if self._stream is not None:
-                            self._stream.write(data)
+                    buf = pending_byte + data
+                    even_len = len(buf) & ~1
+                    pending_byte = buf[even_len:]
+                    if even_len:
+                        aligned = buf[:even_len]
+                        with self._lock:
+                            if self._stream is not None:
+                                self._stream.write(aligned)
 
     def stop(self) -> None:
         self._cancel_requested.set()
@@ -741,10 +847,17 @@ class _ElevenLabsBackend:
                 finally:
                     self._stream = None
 
+    def close(self) -> None:
+        self.stop()
+        with self._lock:
+            if self._client is not None:
+                try:
+                    self._client.close()
+                finally:
+                    self._client = None
+
     def request_stop(self) -> None:
         self._cancel_requested.set()
-
-    close = stop
 
 
 class _SapiBackend:

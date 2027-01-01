@@ -14,13 +14,44 @@ const path = require('path');
 const fs = require('fs');
 
 const WS_PORT = process.env.VICTOR_WS_PORT || 8765;
+const WS_HOST = process.env.VICTOR_WS_HOST || '127.0.0.1';
+const WS_TOKEN = (process.env.VICTOR_WS_TOKEN || '').trim();
 let wss = null;
 const clients = new Set();
 
+function isAllowedOrigin(origin) {
+  if (!origin) return true; // local non-browser clients (Python IPC)
+  try {
+    const parsed = new URL(origin);
+    return ['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 function startWebSocketServer() {
   try {
-    wss = new WebSocketServer({ port: WS_PORT });
-    console.log(`[VICTOR Node] WebSocket IPC Server listening on ws://127.0.0.1:${WS_PORT}`);
+    wss = new WebSocketServer({
+      host: WS_HOST,
+      port: WS_PORT,
+      verifyClient: (info, done) => {
+        if (!isAllowedOrigin(info.origin)) {
+          done(false, 403, 'Forbidden origin');
+          return;
+        }
+        if (WS_TOKEN) {
+          const authHeader = info.req.headers['authorization'] || '';
+          const url = new URL(info.req.url || '/', `http://${WS_HOST}:${WS_PORT}`);
+          const qToken = url.searchParams.get('token') || '';
+          if (authHeader !== `Bearer ${WS_TOKEN}` && qToken !== WS_TOKEN) {
+            done(false, 401, 'Unauthorized');
+            return;
+          }
+        }
+        done(true);
+      }
+    });
+    console.log(`[VICTOR Node] WebSocket IPC Server listening on ws://${WS_HOST}:${WS_PORT}`);
 
     wss.on('connection', (ws) => {
       clients.add(ws);
@@ -165,9 +196,18 @@ async function getSystemTelemetry() {
 }
 
 async function extractWebContent(url) {
+  let browser = null;
   try {
+    const parsed = new URL(url);
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return { error: 'Only http/https URLs are allowed.' };
+    }
     const { chromium } = require('playwright');
-    const browser = await chromium.launch({ channel: 'msedge', headless: true });
+    try {
+      browser = await chromium.launch({ headless: true });
+    } catch {
+      browser = await chromium.launch({ channel: 'msedge', headless: true });
+    }
     const page = await browser.newPage();
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
     const title = await page.title();
@@ -179,31 +219,56 @@ async function extractWebContent(url) {
       summary: bodyText.slice(0, 2000).replace(/\s+/g, ' ').trim()
     };
   } catch (err) {
+    if (browser) { try { await browser.close(); } catch {} }
     return { error: `Playwright extraction failed: ${err.message}` };
   }
 }
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+const MAX_HTTP_BYTES = 2 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
 
-function httpGet(url, timeout = 10000) {
+function httpGet(url, timeout = 10000, redirectsLeft = MAX_REDIRECTS) {
   return new Promise((resolve, reject) => {
     try {
+      const parsed = new URL(url);
+      if (!['http:', 'https:'].includes(parsed.protocol)) {
+        reject(new Error(`Unsupported URL protocol: ${parsed.protocol}`));
+        return;
+      }
       const https = require('https');
       const http = require('http');
-      const client = url.startsWith('https:') ? https : http;
+      const client = parsed.protocol === 'https:' ? https : http;
       const req = client.get(
         url,
         { headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,application/xhtml+xml,*/*' }, timeout },
         (res) => {
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
             res.resume();
-            resolve(httpGet(new URL(res.headers.location, url).toString(), timeout));
+            if (redirectsLeft <= 0) {
+              reject(new Error('Too many redirects'));
+              return;
+            }
+            resolve(httpGet(new URL(res.headers.location, url).toString(), timeout, redirectsLeft - 1));
+            return;
+          }
+          if (res.statusCode < 200 || res.statusCode >= 400) {
+            res.resume();
+            reject(new Error(`HTTP ${res.statusCode}`));
             return;
           }
           let raw = '';
+          let bytes = 0;
           res.setEncoding('utf8');
-          res.on('data', (chunk) => { raw += chunk; });
+          res.on('data', (chunk) => {
+            bytes += Buffer.byteLength(chunk, 'utf8');
+            if (bytes > MAX_HTTP_BYTES) {
+              req.destroy(new Error('Response exceeded 2MB limit'));
+              return;
+            }
+            raw += chunk;
+          });
           res.on('end', () => resolve(raw));
         }
       );

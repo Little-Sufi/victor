@@ -1,205 +1,435 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="obsidian">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VICTOR // Command Center</title>
-  <!-- Reference HUD attribution is retained in LICENSE.ultron-orb.txt. -->
-  <link rel="stylesheet" href="./cockpit.css">
+  <title>VICTOR</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='%230ea5e9'/><circle cx='16' cy='16' r='7' fill='%23bae6fd'/><circle cx='16' cy='16' r='3' fill='%23ffffff'/></svg>">
+  <link rel="stylesheet" href="./victor_shell.css">
   <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 </head>
-<body class="expanded" data-window-mode="maximized">
-  <div id="orb-container" aria-label="Interactive VICTOR orb"></div>
-  <div class="screen-overlay vignette" aria-hidden="true"></div>
-  <div class="screen-overlay grain" aria-hidden="true"></div>
-  <div class="screen-overlay scanlines" aria-hidden="true"></div>
+<body data-view="pill">
+  <div id="shell-root" aria-label="VICTOR desktop companion">
 
-  <main id="cockpit-shell" aria-label="VICTOR advanced command center">
-    <header id="top-rail" class="cockpit-panel">
-      <div id="identity"><span class="eyebrow">QUANTUM NEURAL INTERFACE // BOUNDARY-LESS CORE</span><strong>VICTOR<span class="identity-dot">.</span></strong><span id="link-status">ONLINE · BIDI STREAMING</span></div>
-      <div class="rail-readouts" aria-label="Connection telemetry">
-        <span>ENGINE<strong id="rail-provider">GEMINI LIVE</strong></span>
-        <span>SYSTEM LOAD<strong id="top-sys-load">0.00, 0.00, 0.00</strong></span>
-        <span>STATUS<strong id="astro-status">AUTONOMOUS · SYNCHRONIZED</strong></span>
-        <span>VOICE PROFILE<strong id="voice-status">OPTIMUS PRIME</strong></span>
+    <!-- 1. LIGHT TOP-MIDDLE VICTOR MINI ORB CAPSULE -->
+    <header id="floating-pill" data-state="idle">
+      <button id="orb-btn" type="button" title="Quick controls dropdown" aria-label="Toggle quick controls">
+        <canvas id="aurora-orb" width="88" height="88"></canvas>
+      </button>
+
+      <div id="pill-center" data-state="idle">
+        <div id="pill-meta">
+          <span id="brand-name">VICTOR</span>
+          <span id="state-chip">IDLE</span>
+          <span id="speed-chip">FAST</span>
+          <span id="api-dot-chip" class="api-chip unset" title="Gemini API status">NO KEY</span>
+          <span id="usage-pill" title="Weekly allowance">0.0%</span>
+        </div>
+        <div id="pill-subtitle" role="status" aria-live="polite">Ready — click Orb for quick menu or Ctrl+D</div>
       </div>
-      <div class="rail-end"><span id="status-badge" class="status-badge" role="status" aria-live="polite" data-status="live">STANDBY</span><span class="window-hint">FULLSCREEN COCKPIT HUD</span></div>
+
+      <div class="pill-actions">
+        <button id="mute-toggle" class="icon-btn" type="button" title="Toggle mic mute (M)">Mic</button>
+        <button id="open-big-orb-btn" class="icon-btn" type="button" title="Open dedicated Big Orb Studio">Orb</button>
+        <button id="plugins-pill-btn" class="icon-btn" type="button" title="MCP servers & app plugins">Plugins</button>
+        <button id="dot-toggle" class="icon-btn" type="button" title="VICTOR Autonomy & Dot">Dot <span id="dot-badge" class="badge-dot" hidden>0</span></button>
+        <button id="chat-toggle" class="icon-btn" type="button" title="Full Dashboard (Ctrl+D)">Dash</button>
+        <button id="settings-toggle" class="icon-btn" type="button" title="Settings & API keys">⚙</button>
+        <button id="stop-toggle" class="icon-btn warn" type="button" title="Stop (Esc×2)">Stop</button>
+      </div>
     </header>
 
-    <aside id="telemetry-panel" class="cockpit-panel" aria-label="System analysis and hardware telemetry">
-      <h2 class="panel-heading"><span>01 / SYSTEM ANALYSIS &amp; TELEMETRY</span><span class="panel-mark" aria-hidden="true">///</span></h2>
-      <div id="telemetry-body">
-        <!-- Hardware Utilization -->
-        <div class="group-label">HOST HARDWARE UTILIZATION</div>
-        <div class="level-block">
-          <div class="level-label"><span>CPU LOAD</span><strong id="cpu-level-value">0%</strong></div>
-          <div id="cpu-level-bar" class="level-track"><span></span></div>
-          <div class="sub-metric"><span>LOAD AVG (1m/5m/15m)</span><strong id="cpu-load-value">0.00, 0.00, 0.00</strong></div>
+    <!-- VICTOR DROP-DOWN QUICK CONFIG MENU (opens when clicking Mini Orb) -->
+    <div id="mini-dropdown" class="mini-dropdown" role="menu" hidden>
+      <div class="mini-dd-row">
+        <span class="section-title">View Mode</span>
+        <div class="banner-btns">
+          <button type="button" class="chip-btn accent" data-mode-btn="compact">Mini Orb</button>
+          <button type="button" class="chip-btn" data-mode-btn="orb_window">Big Orb</button>
+          <button type="button" class="chip-btn" data-mode-btn="expanded_pill">Dashboard</button>
+          <button type="button" class="chip-btn danger" data-mode-btn="hidden">Hide</button>
         </div>
-
-        <div class="level-block">
-          <div class="level-label"><span>PHYSICAL RAM</span><strong id="ram-level-value">0%</strong></div>
-          <div id="ram-level-bar" class="level-track ram"><span></span></div>
-          <div class="sub-metric"><span>UTILIZATION</span><strong id="ram-fraction-value">0.0 / 0.0 GB</strong></div>
-        </div>
-
-        <div class="level-block">
-          <div class="level-label"><span>ROOT STORAGE (/)</span><strong id="disk-level-value">0%</strong></div>
-          <div id="disk-level-bar" class="level-track disk"><span></span></div>
-          <div class="sub-metric"><span>AVAILABLE</span><strong id="disk-free-value">0.0 GB free</strong></div>
-        </div>
-
-        <div class="telemetry-row"><span>SYSTEM UPTIME</span><strong id="sys-uptime-value">0h 0m</strong></div>
-        <div class="telemetry-row"><span>POWER / BATTERY</span><strong id="sys-battery-value">AC POWER</strong></div>
-
-        <div class="section-divider"></div>
-
-        <!-- Signal & Voice Telemetry -->
-        <div class="group-label">ACOUSTIC &amp; SIGNAL MONITOR</div>
-        <div class="telemetry-row"><span>LIVE SESSION LINK</span><strong id="telemetry-link">ONLINE</strong></div>
-        <div id="voice-monitor"><span id="voice-state">VOICE STANDBY</span><span id="voice-meter" aria-hidden="true"><span></span></span></div>
-        <div class="telemetry-row"><span>SPEECH RECOGNITION</span><strong id="telemetry-recognition">OFF</strong></div>
-        <div class="level-block"><div class="level-label"><span>MIC INPUT SIGNAL</span><strong id="input-level-value">0%</strong></div><div id="input-level-bar" class="level-track"><span></span></div><div id="input-sparkline" class="sparkline" aria-hidden="true"></div></div>
-        <div class="level-block"><div class="level-label"><span>SPEAKER OUTPUT</span><strong id="output-level-value">0%</strong></div><div id="output-level-bar" class="level-track output"><span></span></div><div id="output-sparkline" class="sparkline output" aria-hidden="true"></div></div>
-        <div class="telemetry-row"><span>VAD SPEECH THRESHOLD</span><strong id="input-threshold">—</strong></div>
-
-        <div class="section-divider"></div>
-
-        <!-- Vision Tracking -->
-        <div class="sensor-row"><span class="sensor-led" aria-hidden="true"></span><strong id="gesture-state" role="status" aria-live="polite">GESTURES OFF</strong><span class="sensor-note">OPT-IN</span></div>
-        <div id="camera-panel" aria-label="Mirrored gesture camera preview"><video id="camera-video" muted playsinline></video><canvas id="camera-overlay" width="640" height="480"></canvas><div id="camera-status" role="status" aria-live="polite">SHOW HANDS</div></div>
       </div>
-    </aside>
-
-    <section id="orb-stage" aria-label="Orb presentation & Unified Neural Chat">
-      <span class="stage-label">VICTOR NEURAL INTERFACE // BORDERLESS SINGLE-INTERVAL STREAM</span>
-      <div id="wordmark">VICTOR<span id="orb-state-label">STANDBY</span></div>
-
-      <!-- Unified Borderless Single-Interval Active Chat Stream -->
-      <div id="victor-chat-interval" class="chat-interval-shell" aria-label="VICTOR unified chat stream">
-        <div class="chat-interval-topbar">
-          <div class="chat-eq" id="victor-eq" aria-hidden="true">
-            <i></i><i></i><i></i><i></i><i></i><i></i>
-          </div>
-          <span class="chat-stream-title">UNIFIED NEURAL STREAM</span>
-          <div class="chat-quick-chips">
-            <button type="button" class="vc-chip-btn" data-quick-cmd="Run a full host system & resource check">System Pulse</button>
-            <button type="button" class="vc-chip-btn" data-quick-cmd="List active security tools and network status">Sec Arsenal</button>
-            <button type="button" class="vc-chip-btn" data-quick-cmd="Summarize recent neural memory nodes">Memory</button>
-          </div>
-          <div class="chat-interval-actions">
-            <button type="button" id="copy-all-chat" class="vc-util-btn" title="Copy entire conversation">Copy Thread</button>
-            <button type="button" id="focus-chat-toggle" class="vc-util-btn" title="Toggle Focus Chat backdrop">Focus View</button>
-            <button type="button" id="clear-chat-stream" class="vc-util-btn" title="Clear visible transcript">Clear</button>
+      <div class="mini-dd-grid">
+        <div class="mini-dd-box">
+          <span class="section-title">Theme</span>
+          <div class="seg-row" data-setting="theme">
+            <button type="button" class="seg-btn active" data-val="auto">Auto</button>
+            <button type="button" class="seg-btn" data-val="obsidian">Dark</button>
+            <button type="button" class="seg-btn" data-val="arc">Arc</button>
+            <button type="button" class="seg-btn" data-val="daylight">Light</button>
           </div>
         </div>
-        <div id="victor-chat-stream" role="log" aria-live="polite"></div>
+        <div class="mini-dd-box">
+          <span class="section-title">VICTOR Autonomy</span>
+          <div class="seg-row" data-setting="autonomy">
+            <button type="button" class="seg-btn" data-val="observer">Observe</button>
+            <button type="button" class="seg-btn active" data-val="assistant">Assist</button>
+            <button type="button" class="seg-btn" data-val="autopilot">Auto</button>
+          </div>
+        </div>
+      </div>
+      <div class="mini-dd-foot">
+        <button id="dd-top-toggle" type="button" class="chip-btn primary">Always on Top: ON</button>
+        <button id="dd-key-btn" type="button" class="chip-btn">Configure Gemini Key</button>
+        <button id="dd-brief-btn" type="button" class="chip-btn accent">Run Briefing</button>
+      </div>
+    </div>
+
+    <!-- 2. DEDICATED BIG ORB STUDIO WINDOW (entire window for Big Orb + configs) -->
+    <section id="orb-studio" class="orb-studio" aria-label="Dedicated Big Orb Studio" hidden>
+      <div class="studio-top">
+        <div class="studio-title">
+          <span class="brand-strong">VICTOR</span>
+          <span class="core-tag">Arc-Aurora Orb Studio</span>
+          <span id="studio-api-badge" class="api-chip unset">GEMINI: NO KEY</span>
+        </div>
+        <div class="banner-btns">
+          <button type="button" class="chip-btn" data-mode-btn="compact">Mini Orb</button>
+          <button type="button" class="chip-btn accent" data-mode-btn="expanded_pill">Dashboard</button>
+          <button type="button" class="chip-btn danger" data-mode-btn="hidden">Hide</button>
+        </div>
       </div>
 
-      <div class="hud-telemetry-strip">
-        <span class="hud-tel-item"><i class="hud-dot"></i> ENERGY FLUX: NOMINAL</span>
-        <span class="hud-tel-item">HARMONIC RESONANCE: ACTIVE</span>
-        <span class="hud-tel-item">CORE: SYNCHRONIZED</span>
+      <div class="studio-stage">
+        <canvas id="studio-orb" width="488" height="488"></canvas>
+        <div id="studio-state-line" class="studio-state-line">IDLE · Standing by, Sir</div>
       </div>
-      <div id="listening-radar"><div class="radar-wave wave-1"></div><div class="radar-wave wave-2"></div><div class="radar-wave wave-3"></div></div>
-      <span id="orb-diagnostics" class="stage-footer">REACTIVE AUDIO PLASMA · DRAG TO ROTATE · WHEEL TO ZOOM · R TO RESET</span>
-    </section>
 
-    <section id="expanded-controls" class="cockpit-panel" aria-label="Connected features and tactical deck">
-      <h2 class="panel-heading"><span>02 / CONNECTED FEATURES ANALYSIS</span><span class="panel-mark" aria-hidden="true">///</span></h2>
-      <div class="deck-body">
-        <!-- MCP Hub -->
-        <div class="feature-block">
-          <div class="sub-metric"><span>MCP DISTRIBUTED HUB</span><strong class="hud-pill online">ONLINE (5 NODES)</strong></div>
-          <div class="feature-list">
-            <div class="feature-item"><span class="feat-name">filesystem (OS IO)</span><span class="status-online">ONLINE</span></div>
-            <div class="feature-item"><span class="feat-name">sqlite (Relational DB)</span><span class="status-online">ONLINE</span></div>
-            <div class="feature-item"><span class="feat-name">memory (Graph Knowledge)</span><span class="status-online">ONLINE</span></div>
-            <div class="feature-item"><span class="feat-name">github (Repo &amp; PR Engine)</span><span class="status-ready">READY</span></div>
-            <div class="feature-item"><span class="feat-name">brave-search (Web Search)</span><span class="status-ready">READY</span></div>
-          </div>
-          <div class="feature-metric"><span>CALLABLE TOOLS</span><strong id="mcp-tools-label">40+ SYSTEM TOOLS</strong></div>
-        </div>
-
-        <div class="section-divider"></div>
-
-        <!-- Revenue Engine -->
-        <div class="feature-block">
-          <div class="sub-metric"><span>AUTONOMOUS REVENUE ENGINE</span><strong class="hud-pill revenue">4 PIPELINES ACTIVE</strong></div>
-          <div class="feature-list">
-            <div class="feature-item"><span class="feat-name">Viral Short 9:16 Producer</span><span class="status-active">READY</span></div>
-            <div class="feature-item"><span class="feat-name">Meta/Google Ads ROAS</span><span class="status-active">ACTIVE</span></div>
-            <div class="feature-item"><span class="feat-name">Stripe Overdue Recovery</span><span class="status-active">ONLINE</span></div>
-            <div class="feature-item"><span class="feat-name">Client Proposal Scout</span><span class="status-monitoring">MONITORING</span></div>
-          </div>
-          <div class="feature-metric"><span>ESTIMATED DAILY YIELD</span><strong>$140 – $650 / DAY</strong></div>
-        </div>
-
-        <div class="section-divider"></div>
-
-        <!-- SaaS & Security Arsenal -->
-        <div class="feature-block">
-          <div class="sub-metric"><span>INTEGRATIONS &amp; ARSENAL</span><strong class="hud-pill online">SYNCHRONIZED</strong></div>
-          <div class="feature-list">
-            <div class="feature-item"><span class="feat-name">Composio (1,000+ App APIs)</span><span class="status-online">ONLINE</span></div>
-            <div class="feature-item"><span class="feat-name">Telegram Bot Node</span><span class="status-online">POLLING</span></div>
-            <div class="feature-item"><span class="feat-name">Kali Linux Weaponry (8 Tools)</span><span class="status-online">ACTIVE</span></div>
-            <div class="feature-item"><span class="feat-name">3-Way Approval Gateways</span><span class="status-ready">SECURE</span></div>
+      <div class="studio-config-grid">
+        <div class="setting-box">
+          <span class="section-title">Environment Theme</span>
+          <div class="seg-row" data-setting="theme">
+            <button type="button" class="seg-btn active" data-val="auto">Auto</button>
+            <button type="button" class="seg-btn" data-val="obsidian">Obsidian</button>
+            <button type="button" class="seg-btn" data-val="arc">Arc</button>
+            <button type="button" class="seg-btn" data-val="daylight">Daylight</button>
           </div>
         </div>
-
-        <div class="section-divider"></div>
-
-        <!-- Tactical Controls -->
-        <div class="control-group">
-          <span class="group-label">TACTICAL CONTROLS</span>
-          <div class="control-row">
-            <button id="mute-toggle" class="orb-button" type="button" aria-label="Toggle microphone mute">MUTE MIC</button>
-            <button id="calibrate-toggle" class="orb-button" type="button" aria-label="Calibrate microphone noise floor">CALIBRATE</button>
-          </div>
-          <button id="stop-toggle" class="orb-button wide" type="button" aria-label="Stop speaking">STOP RESPONSE<span>Cancel active speech</span></button>
-        </div>
-
-        <div class="control-group">
-          <span class="group-label">SYSTEM POWER &amp; DISPLAY</span>
-          <div class="control-row">
-            <button id="sleep-toggle" class="orb-button" type="button">SLEEP 15M</button>
-            <button id="hibernate-toggle" class="orb-button" type="button">HIBERNATE</button>
-            <button id="wake-toggle" class="orb-button" type="button">WAKE</button>
-          </div>
-          <div class="control-row">
-            <button id="fullscreen-toggle" class="orb-button" type="button">WINDOWED</button>
-            <button id="expand-toggle" class="orb-button" type="button">COMPACT</button>
-            <button id="minimize-toggle" class="orb-button" type="button">MINIMIZE</button>
-            <button id="zoom-reset" class="orb-button" type="button">RESET 3D</button>
+        <div class="setting-box">
+          <span class="section-title">VICTOR Autonomy</span>
+          <div class="seg-row" data-setting="autonomy">
+            <button type="button" class="seg-btn" data-val="observer">Observer</button>
+            <button type="button" class="seg-btn active" data-val="assistant">Assistant</button>
+            <button type="button" class="seg-btn" data-val="autopilot">Autopilot</button>
           </div>
         </div>
-        <p id="power-banner" class="power-banner" role="status" aria-live="polite" hidden></p>
+        <div class="setting-box">
+          <span class="section-title">Core State Preview</span>
+          <div class="seg-row" id="studio-preview-row">
+            <button type="button" class="seg-btn active" data-preview="live">Live</button>
+            <button type="button" class="seg-btn" data-preview="listening">Listen</button>
+            <button type="button" class="seg-btn" data-preview="thinking">Think</button>
+            <button type="button" class="seg-btn" data-preview="speaking">Speak</button>
+          </div>
+        </div>
+        <div class="setting-box">
+          <span class="section-title">Overlay &amp; Voice Controls</span>
+          <div class="banner-btns">
+            <button id="studio-top-toggle" type="button" class="chip-btn primary">On Top: ON</button>
+            <button id="studio-mute-btn" type="button" class="chip-btn">Mic</button>
+            <button id="studio-key-btn" type="button" class="chip-btn accent">API Key</button>
+            <button id="studio-stop-btn" type="button" class="chip-btn danger">Stop</button>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section id="command-dock" class="cockpit-panel" aria-label="Command and transcript dock">
-      <div id="presentation-status" class="presentation-hud" data-online="true">
-        <div class="dock-label"><span class="dock-led" aria-hidden="true"></span><span id="presentation-label">VICTOR / ONLINE</span><button type="button" id="copy-latest-btn" class="vc-util-btn" style="margin-left:auto;">Copy Latest</button></div>
-        <div id="presentation-detail" role="status" aria-live="polite">Ready when you are.</div>
+    <!-- STATUS BANNERS -->
+    <div id="pause-banner" class="banner pause-banner" role="alert" hidden>
+      <div>
+        <div class="card-title" style="color: var(--amber);">Paused — you have control</div>
+        <div id="pause-reason" class="card-sub">Physical input detected. Held keys released safely.</div>
       </div>
-      <div class="command-area">
-        <label class="group-label" for="command-input">COMMAND CHANNEL · CTRL+SHIFT+C COPIES LATEST</label>
+      <div class="banner-btns">
+        <button id="resume-control-btn" class="chip-btn primary" type="button">Resume</button>
+        <button id="stop-after-pause-btn" class="chip-btn danger" type="button">Abort</button>
+      </div>
+    </div>
+
+    <div id="usage-banner" class="banner usage-banner" role="status" hidden>
+      <div>
+        <div class="card-title" style="color: var(--accent);">Usage checkpoint reached</div>
+        <div id="usage-notice-text" class="card-sub">Weekly allowance threshold reached.</div>
+      </div>
+      <div class="banner-btns">
+        <button id="usage-continue-btn" class="chip-btn accent" type="button">Continue</button>
+      </div>
+    </div>
+
+    <div id="approval-banner" class="banner approval-banner" role="dialog" aria-label="Permission approval" hidden>
+      <div class="approval-head">
+        <span id="approval-title">Approval required</span>
+        <span id="approval-risk">HIGH</span>
+      </div>
+      <div id="approval-desc" class="approval-desc"></div>
+      <div class="banner-btns">
+        <button id="approve-once-btn" class="chip-btn primary" type="button">Allow once</button>
+        <button id="approve-always-btn" class="chip-btn accent" type="button">Always allow</button>
+        <button id="reject-btn" class="chip-btn danger" type="button">Reject</button>
+      </div>
+    </div>
+
+    <!-- 3. FULL DASHBOARD WORKSPACE DRAWER -->
+    <section id="drawer" aria-label="VICTOR workspace drawer" hidden>
+      <nav class="drawer-tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="chat" role="tab">Chat</button>
+        <button class="tab-btn" type="button" data-tab="core" role="tab">Core</button>
+        <button class="tab-btn" type="button" data-tab="plugins" role="tab">MCP &amp; Plugins</button>
+        <button class="tab-btn" type="button" data-tab="dot" role="tab">Autonomy &amp; Dot</button>
+        <button class="tab-btn" type="button" data-tab="settings" role="tab">Settings</button>
+        <span class="tab-spacer"></span>
+        <button type="button" class="icon-btn" data-mode-btn="orb_window" title="Switch to Big Orb Studio">Big Orb</button>
+        <button id="minimize-toggle" class="icon-btn" type="button" title="Hide to tray">Hide</button>
+      </nav>
+
+      <div id="pane-chat" class="tab-pane">
+        <div id="chat-stream" role="log" aria-live="polite">
+          <div class="msg-empty">Speak naturally or type below. Say "open big orb", "minimize to mini orb", "open plugins", or "hide yourself".</div>
+        </div>
+        <div class="quick-row">
+          <button type="button" class="quick-chip" data-quick="Look at my screen and summarize what's open">Look at screen</button>
+          <button type="button" class="quick-chip" data-quick="Plan an autonomous system health & security hardening check">Security check</button>
+          <button type="button" class="quick-chip" data-quick="Build a video production storyboard and ffmpeg pipeline plan">Video plan</button>
+          <button type="button" class="quick-chip" data-quick="Create a digital marketing & growth strategy plan">Marketing</button>
+        </div>
         <form id="command-form" autocomplete="off">
-          <button type="button" id="paste-cmd-btn" class="orb-button vc-paste-btn" title="Paste from clipboard">PASTE</button>
-          <input id="command-input" type="text" maxlength="4000" placeholder="Ask VICTOR, run security ops, edit files, or paste context…" aria-label="Type a command">
-          <button id="command-send" class="orb-button" type="submit" aria-label="Send command">SEND ↵</button>
+          <input id="command-input" type="text" maxlength="4000" placeholder="Ask VICTOR, switch modes, plan a mission, or steer a live task…" aria-label="Command input">
+          <button id="command-send" class="chip-btn accent" type="submit">Send</button>
         </form>
-        <ol id="activity-timeline" aria-label="Recent visible state transitions"></ol>
+      </div>
+
+      <div id="pane-core" class="tab-pane" hidden>
+        <div class="core-hero">
+          <canvas id="showcase-orb" width="156" height="156"></canvas>
+          <div class="core-hero-copy">
+            <div class="core-hero-title">
+              <span>Arc-Aurora Intelligence Core</span>
+              <span id="core-skill-count" class="core-tag">6 Skills Ready</span>
+            </div>
+            <div class="core-hero-sub">
+              VICTOR × Dot autonomous multi-domain planner — routes system automation, defensive security, video/media, marketing, and business workflows.
+            </div>
+            <div class="banner-btns" style="margin-top:4px;">
+              <button type="button" class="chip-btn accent" data-mode-btn="orb_window">Launch Big Orb Studio</button>
+            </div>
+          </div>
+        </div>
+        <div class="section-title">Autonomous domain packs (click to launch mission)</div>
+        <div id="domain-grid" class="domain-grid"></div>
+      </div>
+
+      <div id="pane-plugins" class="tab-pane" hidden>
+        <div class="subtab-bar">
+          <div class="subtab-row" role="tablist">
+            <button type="button" class="subtab-btn active" data-subtab="apps">App Plugins (<span id="plugin-total-badge">0</span>)</button>
+            <button type="button" class="subtab-btn" data-subtab="mcp">MCP Servers (<span id="mcp-total-badge">0</span>)</button>
+            <button type="button" class="subtab-btn" data-subtab="autopilot">Auto-Pilot</button>
+          </div>
+          <span id="plugin-stats-pill" class="core-tag">0 Connected</span>
+        </div>
+
+        <div id="subpane-apps" class="subpane">
+          <div class="filter-bar">
+            <input id="plugin-search" type="search" placeholder="Search YouTube, Shopify, Slack, GitHub, Meta Ads…">
+            <button id="toggle-add-plugin" class="chip-btn accent" type="button">+ Custom</button>
+          </div>
+          <div id="plugin-cat-row" class="cat-row"></div>
+          <form id="custom-plugin-form" class="inline-form" hidden>
+            <div class="inline-form-grid">
+              <input id="cp-name" type="text" placeholder="Plugin name (e.g. Webflow)" required>
+              <select id="cp-category">
+                <option value="media_creator">Creator &amp; Video</option>
+                <option value="business_commerce">Business &amp; Commerce</option>
+                <option value="marketing_social">Marketing &amp; Social</option>
+                <option value="comms_productivity">Comms &amp; Productivity</option>
+                <option value="dev_cloud">Dev &amp; Cloud</option>
+                <option value="data_automation" selected>Data &amp; Ops</option>
+              </select>
+              <input id="cp-url" type="url" placeholder="Webhook / API URL (optional)">
+              <input id="cp-env" type="text" placeholder="Env var (e.g. WEBFLOW_API_KEY)">
+            </div>
+            <div class="banner-btns" style="justify-content:flex-end;">
+              <button id="cp-cancel" class="chip-btn" type="button">Cancel</button>
+              <button class="chip-btn primary" type="submit">Add Plugin</button>
+            </div>
+          </form>
+          <div id="plugin-grid" class="plugin-grid"></div>
+        </div>
+
+        <div id="subpane-mcp" class="subpane" hidden>
+          <div class="filter-bar">
+            <span class="section-title">Configured MCP protocol servers</span>
+            <button id="toggle-add-mcp" class="chip-btn accent" type="button">+ Add MCP</button>
+          </div>
+          <form id="add-mcp-form" class="inline-form" hidden>
+            <div class="inline-form-grid">
+              <input id="mcp-name" type="text" placeholder="Server name (e.g. youtube-mcp)" required>
+              <select id="mcp-transport">
+                <option value="stdio" selected>stdio (command)</option>
+                <option value="sse">sse (http url)</option>
+                <option value="streamable_http">streamable_http</option>
+              </select>
+              <input id="mcp-cmd" type="text" placeholder="Command or URL (npx / http://...)">
+              <input id="mcp-args" type="text" placeholder="Args (space-separated)">
+              <input id="mcp-env" type="text" placeholder="Env keys (comma-separated)">
+              <input id="mcp-desc" type="text" placeholder="Short description">
+            </div>
+            <div class="banner-btns" style="justify-content:flex-end;">
+              <button id="mcp-cancel" class="chip-btn" type="button">Cancel</button>
+              <button class="chip-btn primary" type="submit">Save Server</button>
+            </div>
+          </form>
+          <div id="mcp-server-list" class="mcp-list"></div>
+          <div class="section-title" style="margin-top:4px;">1-Click Popular MCP Presets</div>
+          <div id="mcp-preset-row" class="preset-row"></div>
+        </div>
+
+        <div id="subpane-autopilot" class="subpane" hidden>
+          <div class="autopilot-head">
+            <div>
+              <div class="card-title">Autonomous Event Analyzer &amp; Responder</div>
+              <div class="card-sub">Analyzes incoming plugin events, blocks prompt injections, drafts replies, and auto-responds only to safe low-risk items.</div>
+            </div>
+            <button id="global-auto-toggle" class="chip-btn primary" type="button">Auto: ON</button>
+          </div>
+          <form id="sim-event-form" class="inline-form">
+            <div class="section-title">Test Auto-Analyze Pipeline</div>
+            <div class="inline-form-grid">
+              <select id="sim-plugin">
+                <option value="youtube">YouTube</option>
+                <option value="shopify">Shopify</option>
+                <option value="gmail">Gmail / Email</option>
+                <option value="slack">Slack</option>
+                <option value="instagram">Instagram</option>
+                <option value="github">GitHub</option>
+              </select>
+              <input id="sim-sender" type="text" placeholder="Sender (e.g. @viewer123)" value="@alex">
+            </div>
+            <div style="display:flex; gap:6px;">
+              <input id="sim-content" type="text" placeholder="Paste a comment, order note, or email to analyze…" value="Love this video tutorial, really helpful!" style="flex:1;">
+              <button class="chip-btn accent" type="submit">Analyze</button>
+            </div>
+          </form>
+          <div class="section-title">Recent analyzed events &amp; decisions</div>
+          <div id="autopilot-events" class="mcp-list"></div>
+        </div>
+      </div>
+
+      <div id="pane-dot" class="tab-pane" hidden>
+        <div class="autopilot-head">
+          <div>
+            <div class="card-title">VICTOR Autonomous Engineering Core</div>
+            <div class="card-sub">Analyzes system health, workspace git state, Dot goals &amp; plugins proactively — asks approval before irreversible actions.</div>
+          </div>
+          <button id="run-briefing-btn" class="chip-btn accent" type="button">Run Briefing</button>
+        </div>
+        <div class="setting-box">
+          <span class="section-title">Autonomy Level</span>
+          <div class="seg-row" data-setting="autonomy">
+            <button type="button" class="seg-btn" data-val="observer">Observer (Report Only)</button>
+            <button type="button" class="seg-btn active" data-val="assistant">Assistant (Draft &amp; Check)</button>
+            <button type="button" class="seg-btn" data-val="autopilot">Autopilot (Safe Tasks)</button>
+          </div>
+        </div>
+        <div class="section-title">Latest proactive briefing</div>
+        <div id="victor-briefing" class="mcp-list"></div>
+        <div class="section-title" style="margin-top:2px;">Dot clarifying questions &amp; ongoing goals</div>
+        <div id="dot-questions"></div>
+        <div id="dot-goals"></div>
+        <form id="dot-goal-form" style="display:flex; gap:6px;">
+          <input id="dot-goal-input" type="text" maxlength="200" placeholder="Add an ongoing goal for Dot to track…">
+          <button class="chip-btn accent" type="submit">Track</button>
+        </form>
+      </div>
+
+      <div id="pane-settings" class="tab-pane" hidden>
+        <div class="metric-strip">
+          <div class="metric-tile"><span>CPU</span><strong id="cpu-val">0%</strong></div>
+          <div class="metric-tile"><span>RAM</span><strong id="ram-val">0%</strong></div>
+          <div class="metric-tile"><span>Disk</span><strong id="disk-val">0%</strong></div>
+          <div class="metric-tile"><span>Week</span><strong id="week-cost">$0.00</strong></div>
+        </div>
+
+        <div class="setting-box">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+            <span class="section-title">LLM API Keys (stored locally in .env, never echoed)</span>
+            <span id="settings-gemini-badge" class="api-chip unset">GEMINI: UNSET</span>
+          </div>
+          <form id="api-key-form" class="inline-form-grid" autocomplete="off">
+            <input id="gemini-key-input" type="password" placeholder="Enter GEMINI_API_KEY (AIza…)" autocomplete="off">
+            <button class="chip-btn primary" type="submit">Save Gemini Key</button>
+          </form>
+          <div class="card-sub">Status: <strong id="key-status-text">Checking…</strong> — You can also set <code>OPENAI_API_KEY</code> or run local Ollama.</div>
+        </div>
+
+        <div class="setting-grid">
+          <div class="setting-box">
+            <span class="section-title">Window Mode &amp; Layer</span>
+            <div class="banner-btns">
+              <button type="button" class="chip-btn" data-mode-btn="compact">Mini Orb</button>
+              <button type="button" class="chip-btn" data-mode-btn="orb_window">Big Orb</button>
+              <button id="always-top-toggle" type="button" class="chip-btn primary">On Top: ON</button>
+            </div>
+          </div>
+          <div class="setting-box">
+            <span class="section-title">Environment Theme</span>
+            <div class="seg-row" data-setting="theme">
+              <button type="button" class="seg-btn active" data-val="auto">Auto</button>
+              <button type="button" class="seg-btn" data-val="obsidian">Dark</button>
+              <button type="button" class="seg-btn" data-val="arc">Arc</button>
+              <button type="button" class="seg-btn" data-val="daylight">Light</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-grid">
+          <div class="setting-box">
+            <span class="section-title">Freefall speed</span>
+            <div class="seg-row" data-setting="speed">
+              <button type="button" class="seg-btn" data-val="deliberate">Slow</button>
+              <button type="button" class="seg-btn active" data-val="balanced">Balanced</button>
+              <button type="button" class="seg-btn" data-val="fast">Fast</button>
+            </div>
+          </div>
+          <div class="setting-box">
+            <span class="section-title">Keep focus in VICTOR</span>
+            <div class="seg-row" data-setting="focus">
+              <button type="button" class="seg-btn active" data-val="automatic">Auto</button>
+              <button type="button" class="seg-btn" data-val="always">Always</button>
+              <button type="button" class="seg-btn" data-val="never">Never</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-box">
+          <span class="section-title">Audio, overlay &amp; power</span>
+          <div class="banner-btns">
+            <button id="calibrate-toggle" class="chip-btn" type="button">Calibrate mic</button>
+            <button id="clear-overlay-btn" class="chip-btn" type="button">Clear overlay</button>
+            <button id="sleep-toggle" class="chip-btn" type="button">Sleep 15m</button>
+            <button id="hibernate-toggle" class="chip-btn" type="button">Hibernate</button>
+            <button id="wake-toggle" class="chip-btn primary" type="button">Wake</button>
+          </div>
+        </div>
+
+        <div class="setting-box">
+          <span class="section-title">Custom instructions (VICTOR)</span>
+          <textarea id="custom-instructions" placeholder="Example: Prefer Thunderbird for email; always show drafts before sending."></textarea>
+          <div class="banner-btns" style="justify-content:flex-end;">
+            <button id="save-instructions-btn" class="chip-btn accent" type="button">Save instructions</button>
+          </div>
+        </div>
+
+        <div class="shortcut-hint">
+          <span><strong>Ctrl+Shift+Space</strong> summon · <strong>Ctrl+D</strong> dashboard · <strong>Esc×2</strong> stop · <strong>M</strong> mute</span>
+          <span id="mcp-summary">MCP 0/0</span>
+        </div>
       </div>
     </section>
-  </main>
+  </div>
 
-  <div id="error" role="alert"></div>
-  <div id="action-feedback" role="status" aria-live="polite" data-visible="false"></div>
-  <button id="local-toggle" class="orb-button" type="button" aria-label="Open VICTOR command center" aria-expanded="true">OPEN HUD</button>
-  <div id="victor-context-menu" role="menu" aria-hidden="true"><h2>VICTOR / QUICK ACTIONS</h2><button type="button" role="menuitem" data-context-action="reset">Reset 3D orb view</button><button type="button" role="menuitem" data-context-action="gestures">Toggle camera gestures</button><button type="button" role="menuitem" data-context-action="mode">Toggle compact / cockpit</button><button type="button" role="menuitem" data-context-action="minimize">Minimize to tray</button></div>
-  <div id="webgl-error" role="alert">Orb renderer unavailable. Voice and command controls are still available.</div>
+  <div id="toast" role="status" aria-live="polite" data-visible="false"></div>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

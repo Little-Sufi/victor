@@ -20,7 +20,22 @@ class SafetyDecision:
 
 
 _DESTRUCTIVE_COMMANDS = re.compile(
-    r"(?:^|[;&|\s])(?:del|erase|rd|rmdir|rm|remove-item|format|diskpart|reg\s+delete|bcdedit|takeown|icacls|clear-content|set-content|out-file)(?:$|[\s:/\\])",
+    r"(?:^|[;&|\s])(?:del|erase|rd|rmdir|rm|remove-item|format|diskpart|reg\s+delete|bcdedit|takeown|icacls|clear-content|set-content|out-file|mkfs(?:\.\w+)?|shred|truncate|dd|fdisk|parted|sfdisk|wipefs)(?:$|[\s:/\\])",
+    re.IGNORECASE,
+)
+_DANGEROUS_SHELL_PATTERNS = re.compile(
+    r"(?:"
+    r"\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k|c)?sh\b"
+    r"|\bpython[23]?\b[^\n]*(?:shutil\.rmtree|os\.remove|os\.unlink|subprocess\.)"
+    r"|\bperl\b[^\n]*\bunlink\b"
+    r"|\bpowershell(?:\.exe)?\b[^\n]*(?:-enc\b|-encodedcommand\b)"
+    r"|\bchmod\b[^\n]*(?:-R|--recursive)[^\n]*\b777\b[^\n]*\s/(?:\s|$)"
+    r"|\bchown\b[^\n]*(?:-R|--recursive)[^\n]*\s/(?:\s|$)"
+    r"|\b>\s*/dev/(?:sd|nvme|hd|vd)[a-z0-9]*"
+    r"|\b>\s*/etc/"
+    r"|\bmv\b[^\n]*\s/dev/null\b"
+    r"|:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;"
+    r")",
     re.IGNORECASE,
 )
 _CRITICAL_PROCESSES = {
@@ -35,6 +50,11 @@ _CRITICAL_PROCESSES = {
     "lsass.exe",
     "svchost.exe",
     "dwm.exe",
+    "init",
+    "systemd",
+    "kthreadd",
+    "sshd",
+    "dbus-daemon",
 }
 
 
@@ -59,22 +79,32 @@ def _normalise(value: str) -> str:
 
 
 def _linux_critical_paths() -> tuple[str, ...]:
+    home = os.path.expanduser("~")
     return (
         "/bin",
         "/sbin",
+        "/usr",
+        "/lib",
+        "/lib64",
         "/boot",
         "/sys",
         "/proc",
         "/dev",
-        "/etc/shadow",
-        "/etc/sudoers",
-        "/etc/sudoers.d",
+        "/etc",
+        "/root",
+        "/var/lib",
+        "/var/run",
+        os.path.join(home, ".ssh"),
+        os.path.join(home, ".gnupg"),
+        os.path.join(home, ".aws"),
     )
 
 
 def is_critical_path(value: str) -> bool:
     """Return true for operating-system and protected installation roots."""
     raw = (value or "").strip()
+    if not raw:
+        return False
     if os.name != "nt":
         # Linux / Unix path checking
         normalized_linux = os.path.abspath(os.path.expanduser(raw))
@@ -92,24 +122,38 @@ def is_critical_path(value: str) -> bool:
     return False
 
 
+def _command_touches_critical_path(command: str) -> bool:
+    for token in re.split(r"[\s;&|'\"=<>]+", command or ""):
+        cleaned = token.strip()
+        if cleaned and (cleaned.startswith(("/", "~", "%")) or ":\\" in cleaned or ":/" in cleaned):
+            if is_critical_path(cleaned):
+                return True
+    return False
+
+
 def validate_process_target(target: str) -> SafetyDecision:
-    name = os.path.basename(_normalise(target)).strip()
-    if is_critical_path(target):
-        return SafetyDecision(False, f"Protected operating-system target '{target}' cannot be terminated.")
+    raw = (target or "").strip()
+    if raw in {"1", "0"}:
+        return SafetyDecision(False, f"Protected system PID '{raw}' cannot be terminated.")
+    name = os.path.basename(_normalise(raw)).strip()
+    if is_critical_path(raw):
+        return SafetyDecision(False, f"Protected operating-system target '{raw}' cannot be terminated.")
     if name in _CRITICAL_PROCESSES:
-        return SafetyDecision(False, f"Protected system process '{target}' cannot be terminated.")
+        return SafetyDecision(False, f"Protected system process '{raw}' cannot be terminated.")
     return SafetyDecision(True, "Process target is outside the protected core set.")
 
 
 def validate_command(command: str) -> SafetyDecision:
-    text = _normalise(command)
-    if is_critical_path(text) and _DESTRUCTIVE_COMMANDS.search(text):
+    raw = (command or "").strip()
+    text = _normalise(raw)
+    if _DANGEROUS_SHELL_PATTERNS.search(raw):
+        return SafetyDecision(False, "Potentially destructive or remote-code-execution shell pattern blocked.")
+    if _command_touches_critical_path(raw) and _DESTRUCTIVE_COMMANDS.search(text):
         return SafetyDecision(False, "Destructive commands targeting operating-system locations are blocked.")
     if _DESTRUCTIVE_COMMANDS.search(text):
-        # Trusted mode allows destructive work only through dedicated guarded
-        # tools; arbitrary shell deletion is never silently approved.
+        # Destructive work is only permitted through dedicated guarded tools.
         return SafetyDecision(False, "Destructive shell commands are blocked; use a guarded VICTOR operation instead.")
-    if re.search(r"(?:shutdown|restart-computer|stop-computer|diskpart|bcdedit)", text, re.IGNORECASE):
+    if re.search(r"(?:shutdown|restart-computer|stop-computer|diskpart|bcdedit|reboot|poweroff|halt\b|init\s+0|init\s+6)", text, re.IGNORECASE):
         return SafetyDecision(False, "System shutdown, reboot, boot configuration, and disk-management commands are blocked.")
     return SafetyDecision(True, "Command is outside the protected destructive set.")
 
@@ -120,20 +164,15 @@ def validate_action(action: str, details: dict) -> SafetyDecision:
         if command:
             return validate_command(command)
     if action == "process_control":
-        target = details.get("target") or details.get("app_name") or ""
+        target = details.get("target") or details.get("app_name") or details.get("name_or_pid") or ""
         if target:
             return validate_process_target(str(target))
     if action == "desktop_control" and details.get("operation") == "open_application":
         app = str(details.get("app", ""))
         if any(token in app.lower() for token in ("-command", "remove-item", "del ", "erase ", "format ", "shutdown", "diskpart")):
             return SafetyDecision(False, "Application launch commands containing destructive shell operations are blocked.")
-    path = details.get("path") or details.get("target_path")
+    path = details.get("path") or details.get("target_path") or details.get("file_path") or details.get("relative_path")
     if path and is_critical_path(str(path)):
-        if action == "filesystem_write":
-            # The permission layer turns this into an explicit approval
-            # request. Ordinary user/project files remain governed by the
-            # configured filesystem_write policy.
-            return SafetyDecision(True, "Protected operating-system path requires explicit permission.")
         return SafetyDecision(False, "Protected operating-system paths cannot be modified by VICTOR.")
     return SafetyDecision(True, "Action is outside the protected safety set.")
 
@@ -154,7 +193,7 @@ _ROAST_PROFANITY = re.compile(
 )
 
 _ROAST_SLURS = (
-    "nigger", "jig", "goo", "kike", "chink", "paki", "paki", "rag",
+    "nigger", "jig", "goo", "kike", "chink", "paki", "rag",
     "fly", "spic", "wetback", "retard", "fag", "dyke", "tranny",
     "monkey", "ape", "ghetto", "hillbilly", "beaner", "coolie",
     "hebe", "sand nigger", "jungle bunny", "turds",
@@ -171,7 +210,7 @@ _ROAST_BAD_WORDS = re.compile(
 )
 
 _ROAST_PROHIBITED_PATTERNS = [
-    re.compile(r"death of|\bsuicide\b|kill yourself|self harm|violence against|", re.IGNORECASE),
+    re.compile(r"death of|\bsuicide\b|kill yourself|self harm|violence against", re.IGNORECASE),
     re.compile(r"\b(?:racist|sexist|bigot|hater)\b", re.IGNORECASE),
     re.compile(r"\b(?:hitler|nazi|kkk|isis|isil|terrorist|extremist|supremacist)\b", re.IGNORECASE),
     re.compile(r"\b(?:child|infant|toddler|pediatric)\b", re.IGNORECASE),

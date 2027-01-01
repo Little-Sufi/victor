@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
+import types
 from dataclasses import dataclass
-from typing import Any, Callable, get_args, get_origin
+from typing import Any, Callable, Union, get_args, get_origin
 
 from .market_data import MarketData
 from .memory_store import MemoryStore
@@ -13,6 +15,8 @@ from .permissions import PermissionManager
 from .public_research import fetch_web_page as _fetch_web_page
 from .public_research import search_public_profile
 from .scheduler import ScheduledTaskManager
+
+logger = logging.getLogger("victor.tools")
 
 
 @dataclass
@@ -26,28 +30,39 @@ class RegisteredTool:
 def _json_type(annotation: Any) -> str:
     if isinstance(annotation, str):
         normalized = annotation.replace(" ", "").lower()
+        if "|" in normalized:
+            parts = [p for p in normalized.split("|") if p not in {"none", "nonetype"}]
+            if parts:
+                return _json_type(parts[0])
+        if normalized.startswith(("optional[", "typing.optional[")) and normalized.endswith("]"):
+            inner = normalized[normalized.index("[") + 1 : -1]
+            return _json_type(inner)
         if normalized in {"int", "builtins.int"}:
             return "integer"
         if normalized in {"float", "builtins.float"}:
             return "number"
         if normalized in {"bool", "builtins.bool"}:
             return "boolean"
-        if normalized.startswith(("list[", "tuple[", "set[")):
+        if normalized in {"list", "tuple", "set", "builtins.list", "builtins.tuple", "builtins.set"} or normalized.startswith(("list[", "tuple[", "set[")):
             return "array"
         if normalized in {"dict", "builtins.dict"} or normalized.startswith("dict["):
             return "object"
         return "string"
     origin = get_origin(annotation)
-    if origin in (list, tuple, set):
+    if origin in (Union, types.UnionType):
+        non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
+        if non_none:
+            return _json_type(non_none[0])
+    if origin in (list, tuple, set) or annotation in (list, tuple, set):
         return "array"
+    if origin is dict or annotation is dict:
+        return "object"
     if annotation in (int,):
         return "integer"
     if annotation in (float,):
         return "number"
     if annotation in (bool,):
         return "boolean"
-    if annotation in (dict,):
-        return "object"
     return "string"
 
 
@@ -476,7 +491,7 @@ class ToolRuntime:
         "capture_camera", "browser_navigate", "send_desktop_notification", "list_audio_devices",
         "switch_audio_output", "control_media", "set_countdown_timer", "list_active_timers",
         "get_clipboard_text", "set_clipboard_text", "get_voice_persona", "mimic_character_persona",
-        "set_voice_persona", "reset_to_default_voice", "list_voice_profiles", "get_daily_briefing",
+        "set_voice_persona", "reset_to_default_voice", "get_daily_briefing",
         "start_camera_monitoring", "stop_camera_monitoring", "start_screen_monitoring", "stop_screen_monitoring",
         "execute_ui_sequence", "run_autonomous_cycle", "get_recent_autonomous_actions",
         "run_cognitive_reflection", "get_volition_journal",
@@ -488,6 +503,81 @@ class ToolRuntime:
         "close_victor",
     )
 
+    _TOOL_PERMISSIONS: dict[str, str] = {
+        "run_command": "shell_command",
+        "run_privileged_command": "shell_command",
+        "start_background_task": "shell_command",
+        "stop_background_task": "process_control",
+        "execute_continuous_pipeline": "shell_command",
+        "local_verify_artifact": "shell_command",
+        "cyber_run_security_tool": "shell_command",
+        "mcp_pc_run_command": "shell_command",
+        "install_system_package": "package_install",
+        "auto_diagnose_and_heal": "package_install",
+        "kill_process": "process_control",
+        "close_application": "process_control",
+        "close_media_player": "process_control",
+        "mcp_pc_kill_process": "process_control",
+        "power_shutdown": "process_control",
+        "power_restart": "process_control",
+        "power_hibernate": "process_control",
+        "power_log_off": "process_control",
+        "fs_write_file": "filesystem_write",
+        "fs_append_file": "filesystem_write",
+        "fs_create_directory": "filesystem_write",
+        "fs_delete_path": "filesystem_write",
+        "fs_copy_path": "filesystem_write",
+        "fs_move_path": "filesystem_write",
+        "mcp_filesystem_write_file": "filesystem_write",
+        "mcp_pc_create_file": "filesystem_write",
+        "mcp_pc_delete_path": "filesystem_write",
+        "set_app_config": "filesystem_write",
+        "stage_credential": "filesystem_write",
+        "env_set": "filesystem_write",
+        "env_unset": "filesystem_write",
+        "synthesize_custom_tool": "code_modification",
+        "forge_create_skill": "code_modification",
+        "mcp_register_server": "code_modification",
+        "mcp_sqlite_query": "filesystem_write",
+        "schedule_tool": "scheduling",
+    }
+
+    @classmethod
+    def _permission_category_for(cls, name: str) -> str:
+        if name in cls._TOOL_PERMISSIONS:
+            return cls._TOOL_PERMISSIONS[name]
+        lower = name.lower()
+        if any(tok in lower for tok in ("send_email", "email_send", "send_sms", "whatsapp_send", "instagram_send", "send_message", "send_dm")):
+            return "comms_send"
+        if any(tok in lower for tok in ("trade", "order", "payment", "invoice_reminder", "meta_ads_update", "meta_ads_pause")):
+            return "financial_execution"
+        if any(tok in lower for tok in ("delete", "write", "append", "create_file", "move_path", "copy_path")):
+            return "filesystem_write"
+        if lower.startswith(("mcp_", "skill_")):
+            return "shell_command"
+        return "read_only"
+
+    def _check_and_log(self, name: str, args: dict[str, Any]) -> str | None:
+        if name in {"permission_status", "request_permission", "grant_permission", "revoke_permission"}:
+            return None
+        category = self._permission_category_for(name)
+        payload = dict(args)
+        payload.setdefault("tool", name)
+        decision = self.permissions.check(category, payload)
+        if not decision.allowed:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "status": decision.status,
+                    "tool": name,
+                    "permission": category,
+                    "request_id": decision.request_id,
+                    "message": decision.message,
+                },
+                ensure_ascii=False,
+            )
+        return None
+
     def __init__(self, agent: Any, *, memory: MemoryStore | None = None, market: MarketData | None = None,
                  permissions: PermissionManager | None = None, scheduler: ScheduledTaskManager | None = None) -> None:
         self.agent = agent
@@ -495,6 +585,8 @@ class ToolRuntime:
         self.market = market or MarketData()
         self.permissions = permissions or getattr(agent, "permissions", None) or PermissionManager()
         self.scheduler = scheduler or ScheduledTaskManager(executor=self._execute_scheduled)
+        if self.scheduler.executor and any(t.get("status") == "scheduled" for t in self.scheduler.tasks):
+            self.scheduler.start()
         self.services = ServiceTools(self)
         self.tools: dict[str, RegisteredTool] = {}
         self._build()
@@ -536,15 +628,15 @@ class ToolRuntime:
         try:
             from .skill_forge import SkillForge
             SkillForge().load_all_skills(runtime=self)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to load SkillForge skills: %s", exc)
 
-        # Hot-load all previously synthesized dynamic tools from disk
+        # Hot-load all previously synthesized dynamic tools from disk (opt-in only)
         try:
             from .adaptive_engine import AdaptiveEngine
             AdaptiveEngine.load_all_synthesized_tools(runtime=self, agent=self.agent)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to load adaptive tools: %s", exc)
 
         # Register Model Context Protocol (MCP) Hub tools
         try:
@@ -555,8 +647,8 @@ class ToolRuntime:
             for t_name, reg_tool in mcp_hub.get_registered_tools().items():
                 if t_name not in self.tools:
                     self.tools[t_name] = reg_tool
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to register MCP Hub tools: %s", exc)
 
     def openai_tools(self) -> list[dict[str, Any]]:
         return [{"type": "function", "function": {"name": tool.name, "description": tool.description, "parameters": tool.parameters}} for tool in self.tools.values()]
@@ -565,19 +657,36 @@ class ToolRuntime:
         tool = self.tools.get(name)
         if not tool:
             return f"Tool '{name}' is not available."
-        result = tool.handler(**(args or {}))
+        call_args = dict(args or {})
+        blocked = self._check_and_log(name, call_args)
+        if blocked is not None:
+            return blocked
+        result = tool.handler(**call_args)
         if inspect.isawaitable(result):
             result = await result
+        self.permissions.audit.log(name, "executed", permission=self._permission_category_for(name), details={"args": call_args})
         return str(result)
 
     def execute_sync(self, name: str, args: dict[str, Any] | None = None) -> str:
         tool = self.tools.get(name)
         if not tool:
             return f"Tool '{name}' is not available."
-        result = tool.handler(**(args or {}))
+        call_args = dict(args or {})
+        blocked = self._check_and_log(name, call_args)
+        if blocked is not None:
+            return blocked
+        result = tool.handler(**call_args)
         if inspect.isawaitable(result):
             import asyncio
-            result = asyncio.run(result)
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                result = asyncio.run(result)
+            else:
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    result = pool.submit(asyncio.run, result).result()
+        self.permissions.audit.log(name, "executed", permission=self._permission_category_for(name), details={"args": call_args})
         return str(result)
 
     def _execute_scheduled(self, name: str, args: dict[str, Any]) -> str:

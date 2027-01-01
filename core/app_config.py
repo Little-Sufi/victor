@@ -14,6 +14,8 @@ import json
 import os
 import platform
 import sys
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -48,24 +50,24 @@ DEFAULT_VICTOR_CONFIG: dict[str, Any] = {
     "camera_monitoring_fps": 1.0,
     "description": "Default persistent voice, autonomy, MCP routing, and security profile for VICTOR.",
     "autonomy": {
-        "mode": "free_will",
-        "auto_execute_daily_tasks": True,
+        "mode": "supervised",
+        "auto_execute_daily_tasks": False,
         "heartbeat_seconds": 120,
-        "cognitive_volition": True,
+        "cognitive_volition": False,
         "recursive_reflection_depth": 2,
         "routines": {
-            "workspace_storage_sync": True,
+            "workspace_storage_sync": False,
             "security_posture_audit": True,
-            "business_revenue_pipeline": True,
+            "business_revenue_pipeline": False,
             "system_health_hygiene": True,
             "executive_daily_briefing": True,
-            "recursive_cognitive_reflection": True,
+            "recursive_cognitive_reflection": False,
         },
         "quiet_autonomous_logging": True,
     },
     "mcp_connections": {
         "request_timeout_seconds": 15,
-        "auto_connect_on_startup": True,
+        "auto_connect_on_startup": False,
         "fallback_to_native": True,
         "routes": {
             "filesystem_ops": "filesystem",
@@ -94,7 +96,12 @@ DEFAULT_VICTOR_CONFIG: dict[str, Any] = {
         "integrity_watch_paths": [
             "config/victor_settings.json",
             "config/mcp_servers.json",
+            "config/permissions.json",
             "core/safety.py",
+            "core/permissions.py",
+            "core/self_modification.py",
+            "core/adaptive_engine.py",
+            "core/skill_forge.py",
         ],
     },
 }
@@ -111,6 +118,7 @@ class VictorConfigManager:
         else:
             self.config_path = self.project_root / "config" / "victor_settings.json"
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._data: dict[str, Any] = {}
         self.reload()
 
@@ -139,39 +147,51 @@ class VictorConfigManager:
             except Exception:
                 loaded = {}
 
-        self._data = self._deep_merge(DEFAULT_VICTOR_CONFIG, loaded)
-        return self._data
+        with self._lock:
+            self._data = self._deep_merge(DEFAULT_VICTOR_CONFIG, loaded)
+            return dict(self._data)
 
     def save(self) -> None:
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        self.config_path.write_text(
-            json.dumps(self._data, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        with self._lock:
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(self._data, indent=2, ensure_ascii=False) + "\n"
+            fd, tmp_path = tempfile.mkstemp(dir=str(self.config_path.parent), suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(payload)
+                os.replace(tmp_path, self.config_path)
+            except Exception:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
 
     def get(self, dotted_key: str = "", default: Any = None) -> Any:
-        if not dotted_key:
-            return dict(self._data)
-        cur: Any = self._data
-        for part in dotted_key.split("."):
-            if not isinstance(cur, dict) or part not in cur:
-                return default
-            cur = cur[part]
-        return cur
+        with self._lock:
+            if not dotted_key:
+                return dict(self._data)
+            cur: Any = self._data
+            for part in dotted_key.split("."):
+                if not isinstance(cur, dict) or part not in cur:
+                    return default
+                cur = cur[part]
+            return cur
 
     def set(self, dotted_key: str, value: Any, persist: bool = True) -> dict[str, Any]:
         parts = [p for p in dotted_key.split(".") if p]
-        if not parts:
+        with self._lock:
+            if not parts:
+                return dict(self._data)
+            cur = self._data
+            for part in parts[:-1]:
+                if part not in cur or not isinstance(cur[part], dict):
+                    cur[part] = {}
+                cur = cur[part]
+            cur[parts[-1]] = value
+            if persist:
+                self.save()
             return dict(self._data)
-        cur = self._data
-        for part in parts[:-1]:
-            if part not in cur or not isinstance(cur[part], dict):
-                cur[part] = {}
-            cur = cur[part]
-        cur[parts[-1]] = value
-        if persist:
-            self.save()
-        return dict(self._data)
 
     def resolve_mcp_server_for_capability(self, capability: str) -> str:
         """Resolves which MCP server handles a given app capability via config."""

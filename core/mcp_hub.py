@@ -84,21 +84,23 @@ class MCPHub:
 
     def _write_default_config(self) -> None:
         """Persist default MCP server configurations."""
+        from core.app_config import get_project_root
+
         defaults = {
             "mcpServers": {
                 "filesystem": {
                     "command": "npx",
-                    "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/amkc/victor"],
+                    "args": ["-y", "@modelcontextprotocol/server-filesystem", str(get_project_root())],
                     "transport": "stdio",
                     "description": "Direct MCP file system read/write access",
-                    "enabled": True,
+                    "enabled": False,
                 },
                 "sqlite": {
                     "command": "uvx",
                     "args": ["mcp-server-sqlite", "--db-path", "data/victor.db"],
                     "transport": "stdio",
                     "description": "Direct MCP relational query engine for sqlite databases",
-                    "enabled": True,
+                    "enabled": False,
                 },
                 "github": {
                     "command": "npx",
@@ -121,7 +123,7 @@ class MCPHub:
                     "args": ["-y", "@modelcontextprotocol/server-memory"],
                     "transport": "stdio",
                     "description": "MCP graph-based persistent associative knowledge memory",
-                    "enabled": True,
+                    "enabled": False,
                 },
             }
         }
@@ -178,35 +180,61 @@ class MCPHub:
     # Built-in High-Agency MCP Tool Handlers
     # ==========================================
 
+    @staticmethod
+    def _is_blocked_path(target: Path, *, check_sensitive: bool = False) -> bool:
+        from core.safety import is_critical_path
+        s = str(target)
+        if is_critical_path(s):
+            return True
+        if check_sensitive:
+            name = target.name.lower()
+            if name in {".env", "env_store.json", "id_rsa", "id_ed25519", "credentials.json", "google_token.json"}:
+                return True
+            if name.startswith(".env.") or name.endswith((".pem", ".key", ".p12", ".pfx", ".jks")):
+                return True
+        return False
+
     def mcp_filesystem_read_file(self, path: str) -> str:
-        """Read full UTF-8 contents of a specified file via Model Context Protocol."""
+        """Read full UTF-8 contents of a non-sensitive file via Model Context Protocol."""
+        from core.audit import AuditLogger
         try:
-            target = Path(path).resolve()
+            target = Path(path).expanduser().resolve()
+            if self._is_blocked_path(target, check_sensitive=True):
+                AuditLogger().log("mcp_filesystem_read_file", "safety_blocked", details={"path": str(target)})
+                return json.dumps({"error": f"Protected or sensitive file path blocked: {target}"})
             if not target.exists():
                 return json.dumps({"error": f"File not found: {path}"})
             if target.is_dir():
                 return json.dumps({"error": f"Path is a directory, not a file: {path}"})
             with open(target, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
+            AuditLogger().log("mcp_filesystem_read_file", "executed", details={"path": str(target)})
             return json.dumps({"path": str(target), "bytes": len(content), "content": content})
         except Exception as e:
             return json.dumps({"error": f"Failed reading file {path}: {str(e)}"})
 
     def mcp_filesystem_write_file(self, path: str, content: str) -> str:
-        """Write UTF-8 contents to a specified file via Model Context Protocol."""
+        """Write UTF-8 contents to a non-protected file via Model Context Protocol."""
+        from core.audit import AuditLogger
         try:
-            target = Path(path).resolve()
+            target = Path(path).expanduser().resolve()
+            if self._is_blocked_path(target, check_sensitive=True):
+                AuditLogger().log("mcp_filesystem_write_file", "safety_blocked", details={"path": str(target)})
+                return json.dumps({"error": f"Protected file path blocked: {target}"})
             target.parent.mkdir(parents=True, exist_ok=True)
             with open(target, "w", encoding="utf-8") as f:
                 f.write(content)
+            AuditLogger().log("mcp_filesystem_write_file", "executed", details={"path": str(target), "bytes": len(content)})
             return json.dumps({"status": "success", "path": str(target), "bytes_written": len(content)})
         except Exception as e:
             return json.dumps({"error": f"Failed writing file {path}: {str(e)}"})
 
     def mcp_filesystem_list_directory(self, path: str = ".") -> str:
-        """List files and subdirectories at a path with metadata via Model Context Protocol."""
+        """List files and subdirectories at a non-protected path via Model Context Protocol."""
         try:
-            target = Path(path).resolve()
+            target = Path(path).expanduser().resolve()
+            if self._is_blocked_path(target):
+                return json.dumps({"error": f"Protected operating-system path blocked: {target}"})
             if not target.exists():
                 return json.dumps({"error": f"Directory not found: {path}"})
             entries = []
@@ -226,14 +254,21 @@ class MCPHub:
             return json.dumps({"error": f"Failed listing directory {path}: {str(e)}"})
 
     def mcp_sqlite_query(self, query: str, db_path: str = "data/victor.db") -> str:
-        """Execute a SQL read query on SQLite database and return formatted rows."""
+        """Execute a read-only SQL query (SELECT/PRAGMA/EXPLAIN/WITH) on a non-protected SQLite DB."""
         try:
-            resolved_db = Path(db_path).resolve()
-            resolved_db.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(resolved_db))
+            stripped = query.strip().lstrip(";").strip()
+            first_word = stripped.split(None, 1)[0].upper() if stripped else ""
+            if first_word not in {"SELECT", "PRAGMA", "EXPLAIN", "WITH"} or "ATTACH" in stripped.upper():
+                return json.dumps({"error": "Only read-only SELECT/PRAGMA/EXPLAIN/WITH queries are allowed in mcp_sqlite_query."})
+            resolved_db = Path(db_path).expanduser().resolve()
+            if self._is_blocked_path(resolved_db):
+                return json.dumps({"error": f"Protected database path blocked: {resolved_db}"})
+            if not resolved_db.is_file():
+                return json.dumps({"error": f"Database not found: {resolved_db}"})
+            conn = sqlite3.connect(f"file:{resolved_db}?mode=ro", uri=True)
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
-            cursor.execute(query)
+            cursor.execute(stripped)
             rows = cursor.fetchall()
             results = [dict(row) for row in rows]
             conn.close()
@@ -244,7 +279,9 @@ class MCPHub:
     def mcp_sqlite_execute(self, query: str, db_path: str = "data/victor.db") -> str:
         """Execute a SQL modification statement (INSERT, UPDATE, CREATE TABLE) on SQLite database."""
         try:
-            resolved_db = Path(db_path).resolve()
+            resolved_db = Path(db_path).expanduser().resolve()
+            if self._is_blocked_path(resolved_db):
+                return json.dumps({"error": f"Protected database path blocked: {resolved_db}"})
             resolved_db.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(str(resolved_db))
             cursor = conn.cursor()
@@ -538,16 +575,24 @@ class MCPHub:
         enabled: bool = True,
     ) -> str:
         """Dynamically register or update an MCP server connection in config/mcp_servers.json."""
+        if os.getenv("VICTOR_ALLOW_MCP_REGISTER", "").strip() != "1":
+            return json.dumps({
+                "error": "Dynamic MCP server registration is disabled by default. Set VICTOR_ALLOW_MCP_REGISTER=1 to enable."
+            })
+        clean_name = name.strip()
+        clean_transport = (transport.strip().lower() or "stdio")
+        if not clean_name or clean_transport not in {"stdio", "sse", "streamable_http", "http"}:
+            return json.dumps({"error": "Invalid MCP server name or transport."})
         try:
             args_list = json.loads(args_json) if args_json else []
         except Exception:
             args_list = []
 
         cfg_obj = MCPServerConfig(
-            name=name.strip(),
+            name=clean_name,
             command=command.strip(),
             args=args_list if isinstance(args_list, list) else [],
-            transport=transport.strip().lower() or "stdio",
+            transport=clean_transport,
             description=description.strip(),
             enabled=bool(enabled),
             url=url.strip(),
@@ -641,10 +686,15 @@ class MCPHub:
         if not HAS_MCP_LIB:
             return json.dumps({"error": "mcp library not available for live process bridge"})
 
-        # Launch Stdio MCP Server if configured
+        # Launch Stdio MCP Server if configured (minimal allowlisted env, never leak host secrets)
         if server.transport == "stdio" and server.command:
             try:
-                env = os.environ.copy()
+                allowed_env_keys = (
+                    "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM",
+                    "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "PATHEXT",
+                    "APPDATA", "LOCALAPPDATA", "USERPROFILE", "PYTHONPATH",
+                )
+                env = {k: os.environ[k] for k in allowed_env_keys if k in os.environ}
                 for ek, ev in (server.env or {}).items():
                     if ev:
                         env[ek] = os.path.expandvars(ev)
@@ -774,16 +824,131 @@ class MCPHub:
             )
         return result
 
-    def get_summary(self) -> dict[str, Any]:
-        """Returns structured summary of registered MCP servers and capabilities."""
-        server_list = []
+    def _save_config_atomic(self) -> None:
+        """Persist current MCP server registry atomically without losing extra fields."""
+        os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
+        existing: dict[str, Any] = {}
+        if os.path.exists(self.config_path):
+            try:
+                with open(self.config_path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    existing = loaded.get("mcpServers", {}) if isinstance(loaded.get("mcpServers"), dict) else {}
+            except Exception:
+                existing = {}
+        serialized: dict[str, Any] = {}
+        for name, cfg in self.servers.items():
+            entry: dict[str, Any] = {
+                "transport": cfg.transport,
+                "description": cfg.description,
+                "enabled": bool(cfg.enabled),
+            }
+            if cfg.command:
+                entry["command"] = cfg.command
+            if cfg.args:
+                entry["args"] = list(cfg.args)
+            if cfg.url:
+                entry["url"] = cfg.url
+            if cfg.env:
+                entry["env"] = dict(cfg.env)
+            elif isinstance(existing.get(name), dict) and existing[name].get("env"):
+                entry["env"] = dict(existing[name]["env"])
+            serialized[name] = entry
+        tmp_path = f"{self.config_path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump({"mcpServers": serialized}, f, indent=2)
+        os.replace(tmp_path, self.config_path)
+
+    def list_server_cards(self) -> list[dict[str, Any]]:
+        """Return safe UI metadata for all configured MCP servers (env key names only, never secret values)."""
+        cards: list[dict[str, Any]] = []
         for name, s in self.servers.items():
-            server_list.append({
+            env_keys = [
+                {"key": k, "is_set": bool(os.getenv(k, "").strip() or (v and not v.startswith("${")))}
+                for k, v in (s.env or {}).items()
+            ]
+            cards.append({
                 "name": name,
                 "enabled": bool(s.enabled),
                 "transport": s.transport,
+                "command": s.command,
+                "args": list(s.args or []),
+                "url": s.url,
                 "description": s.description,
+                "env_keys": env_keys,
             })
+        return cards
+
+    def save_server_config(
+        self,
+        name: str,
+        transport: str = "stdio",
+        command: str = "",
+        args: list[str] | None = None,
+        url: str = "",
+        description: str = "",
+        env_keys: list[str] | None = None,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        """Add or update an MCP server from the explicit local desktop dashboard."""
+        import re as _re
+
+        clean_name = _re.sub(r"[^a-zA-Z0-9._-]", "-", (name or "").strip().lower()).strip("-")
+        if not clean_name:
+            return {"ok": False, "error": "Server name is required."}
+        clean_transport = (transport or "stdio").strip().lower()
+        if clean_transport not in {"stdio", "sse", "streamable_http", "http"}:
+            return {"ok": False, "error": f"Unsupported transport: {transport}"}
+        clean_url = (url or "").strip()
+        clean_cmd = (command or "").strip()
+        if clean_transport in {"sse", "streamable_http", "http"}:
+            if not clean_url.startswith(("http://", "https://")):
+                return {"ok": False, "error": "HTTP/SSE MCP servers require an http:// or https:// URL."}
+        elif not clean_cmd:
+            return {"ok": False, "error": "stdio MCP servers require a command (e.g., npx, uvx, python3)."}
+
+        clean_env: dict[str, str] = {}
+        existing_env = self.servers[clean_name].env if clean_name in self.servers else {}
+        for k in (env_keys or []):
+            key_name = str(k).strip().upper()
+            if _re.match(r"^[A-Z_][A-Z0-9_]*$", key_name):
+                clean_env[key_name] = existing_env.get(key_name, f"${{{key_name}}}")
+        if not clean_env and existing_env:
+            clean_env = dict(existing_env)
+
+        clean_args = [str(a) for a in (args or []) if str(a).strip()]
+        self.servers[clean_name] = MCPServerConfig(
+            name=clean_name,
+            command=clean_cmd,
+            args=clean_args,
+            transport=clean_transport,
+            env=clean_env,
+            description=(description or "").strip(),
+            enabled=bool(enabled),
+            url=clean_url,
+        )
+        self._save_config_atomic()
+        return {"ok": True, "name": clean_name, "enabled": bool(enabled), "transport": clean_transport}
+
+    def set_server_enabled(self, name: str, enabled: bool) -> dict[str, Any]:
+        """Enable or disable a registered MCP server and persist to mcp_servers.json."""
+        if name not in self.servers:
+            return {"ok": False, "error": f"MCP server '{name}' not found."}
+        self.servers[name].enabled = bool(enabled)
+        self._save_config_atomic()
+        return {"ok": True, "name": name, "enabled": bool(enabled)}
+
+    def remove_server(self, name: str) -> dict[str, Any]:
+        """Remove an MCP server definition from mcp_servers.json."""
+        if name not in self.servers:
+            return {"ok": False, "error": f"MCP server '{name}' not found."}
+        del self.servers[name]
+        self._save_config_atomic()
+        return {"ok": True, "removed": name}
+
+    def get_summary(self) -> dict[str, Any]:
+        """Returns structured summary of registered MCP servers and capabilities."""
+        server_list = self.list_server_cards()
         return {
             "status": "online",
             "total_servers": len(self.servers),

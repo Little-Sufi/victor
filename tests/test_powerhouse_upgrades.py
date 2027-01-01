@@ -78,7 +78,7 @@ def test_linux_critical_path_protection():
     if os.name != "nt":
         assert is_critical_path("/etc/shadow") is True
         assert is_critical_path("/bin/bash") is True
-        assert is_critical_path("/home/amkc/victor/main.py") is False
+        assert is_critical_path("/home/user/victor/main.py") is False
 
 
 def test_mcphub_dynamic_registration_and_tools(tmp_path):

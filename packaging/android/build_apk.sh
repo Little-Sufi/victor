@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SDK_ROOT="${ANDROID_HOME:-$HOME/.local/android-sdk}"
 PLATFORM_JAR="$SDK_ROOT/platforms/android-35/android.jar"
 BUILD_TOOLS="$SDK_ROOT/build-tools/35.0.0"
-PY_BIN="${HOME}/.victor_venv/bin/python"
+PY_BIN="${VICTOR_PYTHON:-$HOME/.victor_venv/bin/python}"
 if [ ! -x "$PY_BIN" ]; then
   PY_BIN="$(command -v python3)"
 fi
@@ -25,9 +25,16 @@ ICON_SRC="$REPO_ROOT/interface/web/assets/victor_icon.png"
 WEB_DIST="$REPO_ROOT/interface/web/dist"
 
 OUT_DIR="$REPO_ROOT/dist/android"
-DOWNLOADS_DIR="$HOME/Downloads"
 BUILD_TMP="/tmp/victor_apk_build_$$"
-KEYSTORE="$HOME/.config/victor/victor_android.keystore"
+KEYSTORE="${VICTOR_KEYSTORE_PATH:-$HOME/.config/victor/victor_android.keystore}"
+KS_PASS="${VICTOR_KEYSTORE_PASSWORD:-}"
+KEY_PASS="${VICTOR_KEY_PASSWORD:-$KS_PASS}"
+KEY_ALIAS="${VICTOR_KEY_ALIAS:-victor}"
+
+if [ -z "$KS_PASS" ]; then
+  echo "Missing VICTOR_KEYSTORE_PASSWORD env var (refusing hardcoded signing password)." >&2
+  exit 1
+fi
 
 for bin in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER"; do
   if [ ! -x "$bin" ]; then
@@ -41,10 +48,11 @@ if [ ! -f "$PLATFORM_JAR" ]; then
 fi
 
 rm -rf "$BUILD_TMP"
-mkdir -p "$BUILD_TMP/res_compiled" "$BUILD_TMP/gen" "$BUILD_TMP/classes" "$BUILD_TMP/dex" "$OUT_DIR" "$DOWNLOADS_DIR" "$(dirname "$KEYSTORE")"
+mkdir -p "$BUILD_TMP/res_compiled" "$BUILD_TMP/gen" "$BUILD_TMP/classes" "$BUILD_TMP/dex" "$OUT_DIR" "$(dirname "$KEYSTORE")"
 
-echo "[1/7] Generating multi-density launcher icons & staging WebGL HUD assets..."
-"$PY_BIN" - "$ICON_SRC" "$RES_DIR" <<'PYEOF'
+echo "[1/7] Generating multi-density launcher icons & staging companion HUD assets..."
+if [ -f "$ICON_SRC" ]; then
+  "$PY_BIN" - "$ICON_SRC" "$RES_DIR" <<'PYEOF'
 import sys
 from pathlib import Path
 from PIL import Image
@@ -64,10 +72,11 @@ for folder, px in sizes.items():
     out_dir.mkdir(parents=True, exist_ok=True)
     img.resize((px, px), Image.Resampling.LANCZOS).save(out_dir / "ic_launcher.png")
 PYEOF
+fi
 
 rm -rf "$RES_DIR/drawable/victor_icon.png"
 mkdir -p "$ASSETS_WEB" "$ASSETS_WEB/assets" "$ASSETS_WEB/skills"
-for f in orb.js cockpit.css app.js gestures.js LICENSE.ultron-orb.txt; do
+for f in victor_shell.css aurora_orb.js orb.js cockpit.css app.js gestures.js LICENSE.ultron-orb.txt; do
   if [ -f "$WEB_DIST/$f" ]; then
     cp "$WEB_DIST/$f" "$ASSETS_WEB/$f"
   fi
@@ -127,9 +136,9 @@ echo "[7/7] Signing (v1 + v2 + v3) & verifying APK..."
 if [ ! -f "$KEYSTORE" ]; then
   keytool -genkeypair -v \
     -keystore "$KEYSTORE" \
-    -storepass victorandroid \
-    -keypass victorandroid \
-    -alias victor \
+    -storepass "$KS_PASS" \
+    -keypass "$KEY_PASS" \
+    -alias "$KEY_ALIAS" \
     -keyalg RSA \
     -keysize 2048 \
     -validity 10000 \
@@ -143,14 +152,13 @@ FINAL_APK="$OUT_DIR/victor-assistant.apk"
   --v2-signing-enabled true \
   --v3-signing-enabled true \
   --ks "$KEYSTORE" \
-  --ks-pass pass:victorandroid \
-  --key-pass pass:victorandroid \
-  --ks-key-alias victor \
+  --ks-pass "pass:$KS_PASS" \
+  --key-pass "pass:$KEY_PASS" \
+  --ks-key-alias "$KEY_ALIAS" \
   --out "$FINAL_APK" \
   "$BUILD_TMP/aligned.apk"
 
 "$ZIPALIGN" -c 4 "$FINAL_APK"
 "$APKSIGNER" verify --verbose "$FINAL_APK"
-cp "$FINAL_APK" "$DOWNLOADS_DIR/victor-assistant.apk"
 rm -rf "$BUILD_TMP"
-ls -lh "$FINAL_APK" "$DOWNLOADS_DIR/victor-assistant.apk"
+ls -lh "$FINAL_APK"
