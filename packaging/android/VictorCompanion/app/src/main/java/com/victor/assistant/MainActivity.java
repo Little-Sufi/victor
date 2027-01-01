@@ -133,7 +133,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR v5.4.3");
+        badge.setText("VICTOR v5.4.4");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1077,7 +1077,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 "Open Neural Architecture 3D Viewer"
         };
         new AlertDialog.Builder(this)
-                .setTitle("VICTOR v5.4.3 Controls")
+                .setTitle("VICTOR v5.4.4 Controls")
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
                         case 0:
@@ -1445,7 +1445,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             if (liveSession != null && liveSession.isActive()) {
                 liveSession.stop("Handed off to background orb.");
             }
-            VictorOverlayService.startBackgroundVoice(this);
+            uiHandler.postDelayed(() -> VictorOverlayService.startBackgroundVoice(this), 150L);
         }
     }
 

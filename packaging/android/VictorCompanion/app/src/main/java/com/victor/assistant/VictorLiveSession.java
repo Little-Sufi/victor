@@ -98,6 +98,8 @@ public final class VictorLiveSession {
     private volatile Thread micThread;
     private volatile Thread playbackThread;
     private final LinkedBlockingQueue<byte[]> playQueue = new LinkedBlockingQueue<>(96);
+    private volatile String lastInputTranscript = "";
+    private final AtomicLong lastVoiceEnergyMs = new AtomicLong(0L);
 
     public VictorLiveSession(Context context, Callback callback) {
         this.appContext = context.getApplicationContext();
@@ -353,20 +355,20 @@ public final class VictorLiveSession {
     private void sendSetupMessage(String model) throws Exception {
         String tel = VictorAssistantCore.getTelemetry(appContext).toString();
         String systemText = "You are VICTOR, a real-time robotic autonomous AI Assistant running natively on Android. "
-                + "Address the user concisely as Sir. Respond IMMEDIATELY in 1 short brisk sentence (target under 1.5s, never slow or dragging). "
+                + "Address the user concisely as Sir. Respond briskly in 1 short sentence. "
                 + (activeStyle.isEmpty() ? "" : ("Vocal direction: " + activeStyle + ". "))
-                + "ALWAYS-ON SELECTIVE LISTENING: You listen continuously. ONLY speak or call a tool when: (1) addressed ('Hey Victor', 'Victor', 'OK Victor'), (2) continuing the active conversation with you, or (3) given a direct phone command. Stay completely silent on side conversations or background audio. "
-                + "ONE-COMMAND AUTOMATION: For ANY phone action, call execute_mobile_command IMMEDIATELY. Supported commands include: "
-                + "'open <app>', 'open whatsapp chat <name>', 'open chat <name>', 'open <app> and search <query>', 'search here <query>', 'tap search box', 'tap <label>', 'type <text>', 'press enter', 'read screen', 'dump ui tree', 'scroll down', 'scroll up', 'back', 'home', 'call <name>', 'whatsapp <name>: <message>', 'flashlight on/off', 'volume up/down', 'battery status', 'search <query>'. "
-                + "When asked to inspect the screen, call 'read screen' or 'dump ui tree' first before tapping/typing. Never pretend an action succeeded without calling the tool. "
+                + "STRICT SELECTIVE LISTENING: You are listening continuously. ONLY respond or call a tool when you clearly hear: (1) 'Hey Victor', 'Victor', or 'OK Victor', (2) a clear continuation of the active conversation, or (3) a clear, unambiguous phone command meant for you. "
+                + "If audio is muffled, noisy, unclear, background TV, or directed at someone else, STAY COMPLETELY SILENT — do NOT guess or call any tool. "
+                + "EXACT COMMAND ACCURACY: NEVER substitute one app for another (if the user says WhatsApp, NEVER open YouTube). Only call execute_mobile_command for the EXACT app/action spoken. "
+                + "Supported commands: 'open <app>', 'open whatsapp chat <name>', 'open chat <name>', 'open <app> and search <query>', 'search here <query>', 'tap search box', 'tap <label>', 'type <text>', 'press enter', 'read screen', 'dump ui tree', 'scroll down', 'scroll up', 'back', 'home', 'call <name>', 'whatsapp <name>: <message>', 'flashlight on/off', 'volume up/down', 'battery status', 'search <query>'. "
                 + "Telemetry: " + tel;
 
         JSONObject cmdParam = new JSONObject()
                 .put("type", "STRING")
-                .put("description", "Android command, e.g. 'open whatsapp chat John', 'tap search box', 'type hello', 'read screen', 'dump ui tree', 'open YouTube and search lo-fi', 'press enter', 'flashlight on'.");
+                .put("description", "Exact Android command matching the user's spoken words, e.g. 'open whatsapp', 'open whatsapp chat John', 'tap search box', 'type hello', 'read screen', 'press enter', 'flashlight on'.");
         JSONObject fnDecl = new JSONObject()
                 .put("name", "execute_mobile_command")
-                .put("description", "Execute an Android device action, app launch, UI automation macro, setting toggle, web search, or PC bridge task immediately.")
+                .put("description", "Execute an Android device action matching the user's exact spoken command.")
                 .put("parameters", new JSONObject()
                         .put("type", "OBJECT")
                         .put("properties", new JSONObject().put("command", cmdParam))
@@ -377,21 +379,12 @@ public final class VictorLiveSession {
                         new JSONObject().put("voiceName", activeVoiceName)));
         JSONObject genCfg = new JSONObject()
                 .put("responseModalities", new JSONArray().put("AUDIO"))
+                .put("temperature", 0.2)
                 .put("speechConfig", speechCfg);
-
-        JSONObject autoVad = new JSONObject()
-                .put("disabled", false)
-                .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                .put("prefixPaddingMs", 100)
-                .put("silenceDurationMs", 280);
-        JSONObject realtimeInputCfg = new JSONObject()
-                .put("automaticActivityDetection", autoVad);
 
         JSONObject setup = new JSONObject()
                 .put("model", "models/" + model)
                 .put("generationConfig", genCfg)
-                .put("realtimeInputConfig", realtimeInputCfg)
                 .put("inputAudioTranscription", new JSONObject())
                 .put("outputAudioTranscription", new JSONObject())
                 .put("systemInstruction", new JSONObject()
@@ -546,9 +539,10 @@ public final class VictorLiveSession {
                 if (!txt.isEmpty()) {
                     lastActivityMs.set(System.currentTimeMillis());
                     inputTranscriptBuf.append(txt);
+                    lastInputTranscript = inputTranscriptBuf.toString().trim();
                     if (callback != null) {
                         callback.onLiveState(modelSpeaking.get() ? "speaking" : "listening",
-                                "🎤 " + inputTranscriptBuf.toString().trim());
+                                "🎤 " + lastInputTranscript);
                     }
                 }
             }
@@ -607,11 +601,38 @@ public final class VictorLiveSession {
         }
     }
 
+    private String validateToolCommandAgainstTranscript(String cmd, String heardLower) {
+        if (cmd == null || cmd.isEmpty()) {
+            return "Ignored: empty command.";
+        }
+        String cmdLow = cmd.toLowerCase(Locale.ROOT);
+        if (heardLower == null || heardLower.trim().isEmpty()) {
+            return "Ignored: no clear speech transcript detected. Do not act on background noise.";
+        }
+        // Prevent common cross-app hallucinations (e.g. opening YouTube when user said WhatsApp).
+        String[] guardApps = new String[]{"youtube", "whatsapp", "instagram", "telegram", "spotify", "tiktok", "netflix", "chrome", "camera", "gmail"};
+        if (cmdLow.startsWith("open ") || cmdLow.startsWith("launch ") || cmdLow.startsWith("play ")) {
+            for (String app : guardApps) {
+                if (cmdLow.contains(app) && !heardLower.contains(app)) {
+                    for (String spokenApp : guardApps) {
+                        if (!spokenApp.equals(app) && heardLower.contains(spokenApp)) {
+                            return "Blocked mismatch: user said '" + spokenApp + "', not '" + app + "'. Call execute_mobile_command for '" + spokenApp + "' instead.";
+                        }
+                    }
+                    return "Blocked mismatch: user did not mention '" + app + "' ('" + heardLower + "'). Ask Sir briefly to confirm.";
+                }
+            }
+        }
+        return null;
+    }
+
     private void handleToolCallsAsync(JSONObject toolCall) {
         JSONArray calls = toolCall.optJSONArray("functionCalls");
         if (calls == null || calls.length() == 0) {
             return;
         }
+        final String heardSnapshot = (inputTranscriptBuf.length() > 0 ? inputTranscriptBuf.toString() : lastInputTranscript)
+                .trim().toLowerCase(Locale.ROOT);
         new Thread(() -> {
             JSONArray responses = new JSONArray();
             for (int i = 0; i < calls.length(); i++) {
@@ -623,12 +644,17 @@ public final class VictorLiveSession {
                 String resultText;
                 if ("execute_mobile_command".equals(name) && args != null) {
                     String cmd = args.optString("command", "").trim();
-                    if (callback != null) {
-                        callback.onLiveState("thinking", "Executing live: " + cmd);
-                    }
-                    resultText = VictorAssistantCore.executeNaturalCommand(appContext, cmd);
-                    if (callback != null) {
-                        callback.onLiveToolAction(cmd, resultText);
+                    String blocked = validateToolCommandAgainstTranscript(cmd, heardSnapshot);
+                    if (blocked != null) {
+                        resultText = blocked;
+                    } else {
+                        if (callback != null) {
+                            callback.onLiveState("thinking", "Executing live: " + cmd);
+                        }
+                        resultText = VictorAssistantCore.executeNaturalCommand(appContext, cmd);
+                        if (callback != null) {
+                            callback.onLiveToolAction(cmd, resultText);
+                        }
                     }
                 } else {
                     resultText = "Unsupported tool: " + name;
@@ -687,8 +713,14 @@ public final class VictorLiveSession {
                     if (callback != null) {
                         callback.onLiveInputLevel(level);
                     }
-                    if (level >= 0.045f) {
-                        lastActivityMs.set(System.currentTimeMillis());
+                    long now = System.currentTimeMillis();
+                    if (level >= 0.032f) {
+                        lastVoiceEnergyMs.set(now);
+                        lastActivityMs.set(now);
+                    }
+                    // Local noise gate: skip pure silence/hiss/clicks; keep 650 ms hang time so word endings are intact.
+                    if ((now - lastVoiceEnergyMs.get()) > 650L) {
+                        continue;
                     }
                     // If hardware AEC is unavailable, suppress faint speaker echo while still allowing loud barge-in.
                     if (!hasHwAec && modelSpeaking.get() && level < Math.max(0.14f, currentOutLevel * 1.15f)) {

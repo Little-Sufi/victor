@@ -141,7 +141,16 @@ public class VictorOverlayService extends Service {
                 public void onLiveClosed(boolean fallbackRecommended, String reason) {
                     liveStatus = "idle";
                     liveAudioLevel = 0f;
-                    handler.post(VictorOverlayService.this::refreshChips);
+                    handler.post(() -> {
+                        refreshChips();
+                        if (fallbackRecommended && reason != null && !reason.trim().isEmpty()) {
+                            android.widget.Toast.makeText(
+                                    VictorOverlayService.this,
+                                    "VICTOR mic paused: " + reason,
+                                    android.widget.Toast.LENGTH_SHORT
+                            ).show();
+                        }
+                    });
                 }
             });
         }
