@@ -133,7 +133,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR v5.4.2");
+        badge.setText("VICTOR v5.4.3");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1077,7 +1077,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 "Open Neural Architecture 3D Viewer"
         };
         new AlertDialog.Builder(this)
-                .setTitle("VICTOR v5.4.2 Controls")
+                .setTitle("VICTOR v5.4.3 Controls")
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
                         case 0:
@@ -1435,6 +1435,29 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             return;
         }
         moveTaskToBack(true);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (handsFreeMode && VictorOverlayService.isRunning()
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            if (liveSession != null && liveSession.isActive()) {
+                liveSession.stop("Handed off to background orb.");
+            }
+            VictorOverlayService.startBackgroundVoice(this);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (VictorOverlayService.isBackgroundVoiceActive()) {
+            VictorOverlayService.stopBackgroundVoice();
+            if (handsFreeMode) {
+                uiHandler.postDelayed(this::startVoiceCapture, 200L);
+            }
+        }
     }
 
     @Override

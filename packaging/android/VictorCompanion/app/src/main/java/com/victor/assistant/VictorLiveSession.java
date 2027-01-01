@@ -379,9 +379,19 @@ public final class VictorLiveSession {
                 .put("responseModalities", new JSONArray().put("AUDIO"))
                 .put("speechConfig", speechCfg);
 
+        JSONObject autoVad = new JSONObject()
+                .put("disabled", false)
+                .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                .put("prefixPaddingMs", 100)
+                .put("silenceDurationMs", 280);
+        JSONObject realtimeInputCfg = new JSONObject()
+                .put("automaticActivityDetection", autoVad);
+
         JSONObject setup = new JSONObject()
                 .put("model", "models/" + model)
                 .put("generationConfig", genCfg)
+                .put("realtimeInputConfig", realtimeInputCfg)
                 .put("inputAudioTranscription", new JSONObject())
                 .put("outputAudioTranscription", new JSONObject())
                 .put("systemInstruction", new JSONObject()

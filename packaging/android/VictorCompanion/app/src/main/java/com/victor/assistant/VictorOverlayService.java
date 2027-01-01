@@ -1,5 +1,6 @@
 package com.victor.assistant;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -8,6 +9,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -61,6 +64,8 @@ public class VictorOverlayService extends Service {
     private TextView autoChip;
     private WindowManager.LayoutParams params;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private VictorLiveSession backgroundLiveSession;
+    private TextView voiceChip;
     private boolean dropdownOpen = false;
     private float density = 1f;
     private int defaultTopY = 24;
@@ -77,6 +82,137 @@ public class VictorOverlayService extends Service {
 
     public static boolean isRunning() {
         return instance != null;
+    }
+
+    public static boolean isBackgroundVoiceActive() {
+        VictorOverlayService svc = instance;
+        return svc != null && svc.backgroundLiveSession != null && svc.backgroundLiveSession.isActive();
+    }
+
+    public static boolean startBackgroundVoice(Context ctx) {
+        VictorOverlayService svc = instance;
+        if (svc == null) {
+            return false;
+        }
+        return svc.startBackgroundVoiceInternal();
+    }
+
+    public static void stopBackgroundVoice() {
+        VictorOverlayService svc = instance;
+        if (svc != null) {
+            svc.stopBackgroundVoiceInternal();
+        }
+    }
+
+    private boolean hasRecordAudioPermission() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean startBackgroundVoiceInternal() {
+        if (!hasRecordAudioPermission()) {
+            launchMain("auto_listen", null);
+            return false;
+        }
+        promoteForegroundWithMic();
+        if (backgroundLiveSession == null) {
+            backgroundLiveSession = new VictorLiveSession(this, new VictorLiveSession.Callback() {
+                @Override
+                public void onLiveState(String status, String subtitle) {
+                    liveStatus = (status == null || status.isEmpty()) ? "listening" : status.toLowerCase(Locale.ROOT);
+                    handler.post(VictorOverlayService.this::refreshChips);
+                }
+
+                @Override
+                public void onLiveInputLevel(float level) {
+                    liveAudioLevel = Math.max(0f, Math.min(1f, level));
+                }
+
+                @Override
+                public void onLiveOutputLevel(float level) {
+                    liveAudioLevel = Math.max(0f, Math.min(1f, level));
+                }
+
+                @Override
+                public void onLiveToolAction(String command, String result) {
+                    liveStatus = "thinking";
+                }
+
+                @Override
+                public void onLiveClosed(boolean fallbackRecommended, String reason) {
+                    liveStatus = "idle";
+                    liveAudioLevel = 0f;
+                    handler.post(VictorOverlayService.this::refreshChips);
+                }
+            });
+        }
+        if (backgroundLiveSession.isActive()) {
+            return true;
+        }
+        SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
+        String persona = prefs.getString("active_character", "optimus_prime");
+        VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(persona);
+        boolean started = backgroundLiveSession.start(preset, true);
+        if (started) {
+            liveStatus = "listening";
+        } else {
+            // No Gemini API key configured yet — open app so user can paste key.
+            launchMain("auto_listen", null);
+        }
+        handler.post(this::refreshChips);
+        return started;
+    }
+
+    private void stopBackgroundVoiceInternal() {
+        if (backgroundLiveSession != null) {
+            backgroundLiveSession.stop("Overlay voice paused.");
+        }
+        liveStatus = "idle";
+        liveAudioLevel = 0f;
+        handler.post(this::refreshChips);
+    }
+
+    private void toggleBackgroundVoiceInternal() {
+        dropdownOpen = false;
+        if (dropdownMenu != null) {
+            dropdownMenu.setVisibility(View.GONE);
+        }
+        if (backgroundLiveSession != null && backgroundLiveSession.isActive()) {
+            stopBackgroundVoiceInternal();
+        } else {
+            startBackgroundVoiceInternal();
+        }
+    }
+
+    private void promoteForegroundWithMic() {
+        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "VICTOR Top Orb", NotificationManager.IMPORTANCE_LOW);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm != null) {
+            nm.createNotificationChannel(ch);
+        }
+        Intent openIntent = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pi = PendingIntent.getActivity(
+                this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Notification notif = new Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("VICTOR Top Orb Active")
+                .setContentText("Always-on voice ready · Tap wave for options · Long-press to lock")
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentIntent(pi)
+                .build();
+        if (Build.VERSION.SDK_INT >= 34) {
+            int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+            if (hasRecordAudioPermission()) {
+                fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            try {
+                startForeground(102, notif, fgsType);
+            } catch (Exception ignored) {
+                startForeground(102, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            }
+        } else {
+            startForeground(102, notif);
+        }
     }
 
     public static boolean isOrbLocked(Context ctx) {
@@ -141,23 +277,7 @@ public class VictorOverlayService extends Service {
         int sbPx = sbRes > 0 ? getResources().getDimensionPixelSize(sbRes) : Math.round(24 * density);
         defaultTopY = sbPx + Math.round(6 * density);
 
-        NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "VICTOR Top Orb", NotificationManager.IMPORTANCE_LOW);
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        if (nm != null) {
-            nm.createNotificationChannel(ch);
-        }
-        Intent openIntent = new Intent(this, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent pi = PendingIntent.getActivity(
-                this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        Notification notif = new Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("VICTOR Top Orb Active")
-                .setContentText("Tap top-middle wave for options · Long-press to lock/unlock")
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentIntent(pi)
-                .build();
-        startForeground(102, notif);
+        promoteForegroundWithMic();
 
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         buildOverlayViews();
@@ -207,7 +327,8 @@ public class VictorOverlayService extends Service {
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setGravity(Gravity.CENTER);
-        row1.addView(makeChip("VOICE", "#059669", v -> launchMain("auto_listen", null)));
+        voiceChip = makeChip(isBackgroundVoiceActive() ? "VOICE ON" : "VOICE", "#059669", v -> toggleBackgroundVoiceInternal());
+        row1.addView(voiceChip);
         row1.addView(makeChip("FULL ORB", "#0284C7", v -> launchMain("window_mode", "orb_window")));
         row1.addView(makeChip("DASH", "#1E3A5F", v -> launchMain("window_mode", "expanded_pill")));
         dropdownMenu.addView(row1);
@@ -276,6 +397,12 @@ public class VictorOverlayService extends Service {
     }
 
     private void refreshChips() {
+        if (voiceChip != null) {
+            boolean voiceOn = isBackgroundVoiceActive();
+            voiceChip.setText(voiceOn ? "VOICE ON" : "VOICE");
+            GradientDrawable bg = (GradientDrawable) voiceChip.getBackground();
+            bg.setColor(Color.parseColor(voiceOn ? "#10B981" : "#059669"));
+        }
         if (lockChip != null) {
             lockChip.setText(liveLocked ? "UNLOCK" : "LOCK");
             GradientDrawable bg = (GradientDrawable) lockChip.getBackground();
@@ -499,6 +626,7 @@ public class VictorOverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        stopBackgroundVoiceInternal();
         handler.removeCallbacks(animTick);
         if (windowManager != null && rootContainer != null) {
             try {

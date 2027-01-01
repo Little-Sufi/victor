@@ -46,7 +46,7 @@ public class VictorAccessibilityService extends AccessibilityService {
     public boolean tapAt(float x, float y) {
         Path path = new Path();
         path.moveTo(x, y);
-        GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, 60);
+        GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, 90);
         GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
         return dispatchGesture(gesture, null, null);
     }
@@ -356,6 +356,9 @@ public class VictorAccessibilityService extends AccessibilityService {
             target = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
         }
         if (target == null || !isEditableNode(target)) {
+            target = findBottomEditable(root);
+        }
+        if (target == null) {
             target = findFirstEditable(root, 0);
         }
         if (target == null) {
@@ -443,6 +446,30 @@ public class VictorAccessibilityService extends AccessibilityService {
             }
         }
         return null;
+    }
+
+    private AccessibilityNodeInfo findBottomEditable(AccessibilityNodeInfo root) {
+        AccessibilityNodeInfo[] best = new AccessibilityNodeInfo[1];
+        int[] bestBottom = new int[]{-1};
+        scanBottomEditable(root, 0, best, bestBottom);
+        return best[0];
+    }
+
+    private void scanBottomEditable(AccessibilityNodeInfo node, int depth, AccessibilityNodeInfo[] best, int[] bestBottom) {
+        if (node == null || depth > 24) {
+            return;
+        }
+        if (isEditableNode(node) && node.isVisibleToUser()) {
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            if (r.height() > 0 && r.bottom >= bestBottom[0]) {
+                bestBottom[0] = r.bottom;
+                best[0] = node;
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            scanBottomEditable(node.getChild(i), depth + 1, best, bestBottom);
+        }
     }
 
     public String readScreenSummary() {
