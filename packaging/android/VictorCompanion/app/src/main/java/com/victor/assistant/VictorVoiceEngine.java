@@ -428,15 +428,28 @@ public final class VictorVoiceEngine {
 
         String activeGeminiKey = ("gemini".equals(provider) && !apiKey.isEmpty()) ? apiKey : geminiKey;
         if (!activeGeminiKey.isEmpty()) {
-            String gemModel = ("gemini".equals(provider) && !model.isEmpty()) ? model : "gemini-2.5-flash";
-            String res = transcribeGemini(activeGeminiKey, gemModel, wavBytes);
-            if (res != null && res.startsWith("__ERR_404__:") && !"gemini-2.0-flash".equals(gemModel)) {
-                res = transcribeGemini(activeGeminiKey, "gemini-2.0-flash", wavBytes);
+            java.util.List<String> candidates = VictorAssistantCore.buildGeminiCandidates(appContext, activeGeminiKey);
+            String lastErr = "__ERR__:No active Gemini model responded.";
+            int tried = 0;
+            for (String m : candidates) {
+                if (tried >= 5) break;
+                tried++;
+                String res = transcribeGemini(activeGeminiKey, m, wavBytes);
+                if (res != null && !res.startsWith("__ERR_404__:") && !res.startsWith("__ERR__:")) {
+                    VictorAssistantCore.saveDiscoveredGeminiModel(appContext, m);
+                    return res;
+                }
+                if (res != null && res.startsWith("__ERR_404__:")) {
+                    lastErr = "__ERR__:" + res.substring(12);
+                    continue;
+                }
+                if (res != null && (res.contains("(429)") || res.contains("(403)"))) {
+                    lastErr = res;
+                    continue;
+                }
+                return res;
             }
-            if (res != null && res.startsWith("__ERR_404__:")) {
-                return "__ERR__:" + res.substring(12);
-            }
-            return res;
+            return lastErr;
         }
 
         return "__ERR__:No API key saved yet. Tap SETUP -> API Key & Test.";

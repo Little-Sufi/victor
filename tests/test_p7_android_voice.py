@@ -124,10 +124,11 @@ def test_top_middle_orb_lock_and_mobile_autopilot():
 def test_v52_api_test_permissions_and_multiwindow_fixes():
     main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
     for token in (
-        "VICTOR v5.2",
+        "VICTOR v5.2.1",
         "showApiKeyTestDialog",
         "Test Key",
         "testGeminiApiKey",
+        "PasswordTransformationMethod",
         "openAppInfoRestrictedSettings",
         "openNotificationListenerSettings",
         "runAutomationSelfTest",
@@ -137,13 +138,25 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
     assert "showAiProviderDialog" not in main
 
     core = (JAVA_DIR / "VictorAssistantCore.java").read_text(encoding="utf-8")
-    for token in ("openSettingsSafe", "testGeminiApiKey", "queryIntentActivities", "FLAG_ACTIVITY_RESET_TASK_IF_NEEDED"):
+    for token in (
+        "openSettingsSafe",
+        "testGeminiApiKey",
+        "discoverGeminiModels",
+        "buildGeminiCandidates",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "KEY_DISCOVERED_GEMINI_MODEL",
+        "queryIntentActivities",
+        "FLAG_ACTIVITY_RESET_TASK_IF_NEEDED",
+    ):
         assert token in core, f"Missing {token} in VictorAssistantCore.java"
 
     acc = (JAVA_DIR / "VictorAccessibilityService.java").read_text(encoding="utf-8")
     assert "getBestAppRoot" in acc and "isIgnoredPackage" in acc and "getWindows()" in acc
 
     voice = (JAVA_DIR / "VictorVoiceEngine.java").read_text(encoding="utf-8")
-    assert "peakLevel" in voice and "extractErrorMessage" in voice and "gemini-2.0-flash" in voice
+    assert "peakLevel" in voice and "extractErrorMessage" in voice and "buildGeminiCandidates" in voice
+    assert "gemini-2.0-flash" not in voice
+
 
 

@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PKG_NAME="victor-assistant"
-VERSION="${VICTOR_VERSION:-5.2.0}"
+VERSION="${VICTOR_VERSION:-5.2.1}"
 ARCH="amd64"
 BUILD_ROOT="/tmp/${PKG_NAME}_${VERSION}_${ARCH}"
 OUT_DIR="$ROOT_DIR/dist/linux"

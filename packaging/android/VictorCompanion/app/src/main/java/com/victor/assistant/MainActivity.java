@@ -127,7 +127,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR v5.2");
+        badge.setText("VICTOR v5.2.1");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -938,6 +938,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
         EditText keyInp = new EditText(this);
         keyInp.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyInp.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
         keyInp.setHint("Paste AIza... API key");
         keyInp.setSingleLine(true);
         keyInp.setText(existingKey);
@@ -970,6 +971,9 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             keyInp.setInputType(visible[0]
                     ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
                     : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            keyInp.setTransformationMethod(visible[0]
+                    ? null
+                    : android.text.method.PasswordTransformationMethod.getInstance());
             keyInp.setSelection(keyInp.getText().length());
             showBtn.setText(visible[0] ? "Hide" : "Show");
         });
@@ -982,18 +986,22 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         resultTxt.setPadding(0, 6, 0, 4);
         layout.addView(resultTxt);
 
+        final String previousKey = existingKey;
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("API Key & Test")
                 .setView(layout)
                 .setPositiveButton("Save Key", (d, w) -> {
                     String savedKey = keyInp.getText().toString().trim();
-                    prefs.edit()
+                    SharedPreferences.Editor ed = prefs.edit()
                             .putString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini")
                             .putString(VictorAssistantCore.KEY_AI_MODEL, "")
                             .putString(VictorAssistantCore.KEY_AI_ENDPOINT, "")
                             .putString(VictorAssistantCore.KEY_AI_API_KEY, savedKey)
-                            .putString(VictorAssistantCore.KEY_GEMINI_API_KEY, savedKey)
-                            .apply();
+                            .putString(VictorAssistantCore.KEY_GEMINI_API_KEY, savedKey);
+                    if (!savedKey.equals(previousKey)) {
+                        ed.putString(VictorAssistantCore.KEY_DISCOVERED_GEMINI_MODEL, "");
+                    }
+                    ed.apply();
                     subtitle = savedKey.isEmpty() ? "API key cleared." : "API key saved — VICTOR voice & chat ready.";
                     pushStateToHud();
                 })
@@ -1009,7 +1017,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 resultTxt.setText("Testing API key against Gemini…");
                 testBtn.setEnabled(false);
                 new Thread(() -> {
-                    String out = VictorAssistantCore.testGeminiApiKey(keyToTest);
+                    String out = VictorAssistantCore.testGeminiApiKey(MainActivity.this, keyToTest);
                     boolean ok = out.startsWith("OK:");
                     uiHandler.post(() -> {
                         testBtn.setEnabled(true);
