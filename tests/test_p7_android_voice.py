@@ -124,11 +124,15 @@ def test_top_middle_orb_lock_and_mobile_autopilot():
 def test_v52_api_test_permissions_and_multiwindow_fixes():
     main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
     for token in (
-        "VICTOR v5.2.1",
+        "VICTOR v5.2.2",
         "showApiKeyTestDialog",
         "Test Key",
         "testGeminiApiKey",
         "PasswordTransformationMethod",
+        "synthesizeGeminiSpeech",
+        "speakLocalTtsFallback",
+        "sanitizeApiKey",
+        "resetGeminiModelCache",
         "openAppInfoRestrictedSettings",
         "openNotificationListenerSettings",
         "runAutomationSelfTest",
@@ -145,17 +149,49 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "buildGeminiCandidates",
         "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
+        "gemini-helium",
         "KEY_DISCOVERED_GEMINI_MODEL",
+        "sanitizeApiKey",
+        "markGeminiModelOverloaded",
+        "isRetryableModelStatus",
+        "x-goog-api-key",
         "queryIntentActivities",
         "FLAG_ACTIVITY_RESET_TASK_IF_NEEDED",
     ):
         assert token in core, f"Missing {token} in VictorAssistantCore.java"
 
+    dsp = (JAVA_DIR / "VictorAudioDsp.java").read_text(encoding="utf-8")
+    for token in (
+        "styleDirection",
+        "normalizeQuietPcm16",
+        "alpha-leader delivery",
+        "cold metallic baritone",
+        "clipped tactical phrasing",
+        "British butler-like",
+    ):
+        assert token in dsp, f"Missing {token} in VictorAudioDsp.java"
+
     acc = (JAVA_DIR / "VictorAccessibilityService.java").read_text(encoding="utf-8")
     assert "getBestAppRoot" in acc and "isIgnoredPackage" in acc and "getWindows()" in acc
 
     voice = (JAVA_DIR / "VictorVoiceEngine.java").read_text(encoding="utf-8")
-    assert "peakLevel" in voice and "extractErrorMessage" in voice and "buildGeminiCandidates" in voice
+    for token in (
+        "peakLevel",
+        "extractErrorMessage",
+        "buildGeminiCandidates",
+        "normalizeQuietPcm16",
+        "markGeminiModelOverloaded",
+        "isRetryableModelStatus",
+        "__ERR_RETRY__:",
+        "x-goog-api-key",
+        "synthesizeGeminiSpeech",
+        "/v1beta/interactions",
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.8-flash-tts",
+        "speech_metadata",
+        "gemini-2.5-flash-preview-tts",
+    ):
+        assert token in voice, f"Missing {token} in VictorVoiceEngine.java"
     assert "gemini-2.0-flash" not in voice
 
 

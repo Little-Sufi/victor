@@ -15,13 +15,15 @@ public final class VictorAudioDsp {
         public final String key;
         public final String providerVoice;
         public final String dspEffect;
+        public final String styleDirection;
         public final float pitch;
         public final float speechRate;
 
-        public VoicePreset(String key, String providerVoice, String dspEffect, float pitch, float speechRate) {
+        public VoicePreset(String key, String providerVoice, String dspEffect, String styleDirection, float pitch, float speechRate) {
             this.key = key;
             this.providerVoice = providerVoice;
             this.dspEffect = dspEffect;
+            this.styleDirection = styleDirection;
             this.pitch = pitch;
             this.speechRate = speechRate;
         }
@@ -55,15 +57,69 @@ public final class VictorAudioDsp {
         }
         switch (key) {
             case "megatron":
-                return new VoicePreset("megatron", "Fenrir", "metallic_bass", 0.62f, 0.92f);
+                return new VoicePreset(
+                        "megatron",
+                        "Fenrir",
+                        "metallic_bass",
+                        "commanding, menacing, cold metallic baritone; dominant posture, deliberate pace, crisp consonants, controlled aggression",
+                        0.62f,
+                        0.92f);
             case "ultron":
-                return new VoicePreset("ultron", "Fenrir", "radio", 0.78f, 0.97f);
+                return new VoicePreset(
+                        "ultron",
+                        "Fenrir",
+                        "radio",
+                        "precise, sardonic, mechanical, philosophical, controlled; low-register confidence and clipped tactical phrasing",
+                        0.78f,
+                        0.97f);
             case "victor":
-                return new VoicePreset("Victor", "Fenrir", "none", 0.90f, 1.00f);
+                return new VoicePreset(
+                        "Victor",
+                        "Fenrir",
+                        "none",
+                        "polite, concise, British butler-like, dry wit, analytical",
+                        0.90f,
+                        1.00f);
             case "optimus_prime":
             default:
-                return new VoicePreset("optimus_prime", "Charon", "metallic_bass", 0.68f, 0.94f);
+                return new VoicePreset(
+                        "optimus_prime",
+                        "Charon",
+                        "metallic_bass",
+                        "deep, grounded, resonant alpha-leader delivery; firm downward cadence, calm authority, concise commands, controlled strength, cinematic pauses without dragging",
+                        0.68f,
+                        0.94f);
         }
+    }
+
+    /**
+     * Softly normalizes quiet phone microphone captures (up to 3.2x gain) so speech
+     * stays clear and intelligible for transcription without distorting loud input.
+     */
+    public static byte[] normalizeQuietPcm16(byte[] pcm16) {
+        if (pcm16 == null || pcm16.length < 2) {
+            return pcm16 == null ? new byte[0] : pcm16;
+        }
+        int usable = pcm16.length & ~1;
+        int peak = 0;
+        for (int i = 0; i < usable; i += 2) {
+            int s = Math.abs((short) ((pcm16[i] & 0xFF) | (pcm16[i + 1] << 8)));
+            if (s > peak) {
+                peak = s;
+            }
+        }
+        if (peak < 250 || peak >= 18000) {
+            return pcm16;
+        }
+        float gain = Math.min(3.2f, 22000f / peak);
+        byte[] out = new byte[usable];
+        for (int i = 0; i < usable; i += 2) {
+            short s = (short) ((pcm16[i] & 0xFF) | (pcm16[i + 1] << 8));
+            int boosted = Math.max(-32768, Math.min(32767, Math.round(s * gain)));
+            out[i] = (byte) (boosted & 0xFF);
+            out[i + 1] = (byte) ((boosted >> 8) & 0xFF);
+        }
+        return out;
     }
 
     public static float computeRmsLevel(byte[] pcm16, int byteLength) {

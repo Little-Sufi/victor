@@ -949,9 +949,89 @@ public final class VictorAssistantCore {
         return false;
     }
 
+    private static final long MODEL_CACHE_TTL_MS = 10L * 60L * 1000L;
+    private static final long OVERLOAD_COOLDOWN_MS = 3L * 60L * 1000L;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> OVERLOADED_MODELS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile List<String> cachedLiveModels = java.util.Collections.emptyList();
+    private static volatile long cachedLiveModelsAtMs = 0L;
+    private static volatile int cachedLiveKeyHash = 0;
+
+    public static String sanitizeApiKey(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replaceAll("\\s+", "").replace("\u200B", "").trim();
+    }
+
+    public static void resetGeminiModelCache() {
+        cachedLiveModels = java.util.Collections.emptyList();
+        cachedLiveModelsAtMs = 0L;
+        cachedLiveKeyHash = 0;
+        OVERLOADED_MODELS.clear();
+    }
+
+    public static void markGeminiModelOverloaded(String model) {
+        if (model == null || model.trim().isEmpty()) {
+            return;
+        }
+        OVERLOADED_MODELS.put(model.trim(), System.currentTimeMillis() + OVERLOAD_COOLDOWN_MS);
+    }
+
+    public static void clearGeminiModelOverload(String model) {
+        if (model != null) {
+            OVERLOADED_MODELS.remove(model.trim());
+        }
+    }
+
+    public static boolean isModelTemporarilyOverloaded(String model) {
+        if (model == null) {
+            return false;
+        }
+        Long until = OVERLOADED_MODELS.get(model.trim());
+        if (until == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() >= until) {
+            OVERLOADED_MODELS.remove(model.trim());
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean isRetryableModelStatus(int code, String message) {
+        if (code == 404 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504) {
+            return true;
+        }
+        if (code == 403) {
+            String low = message == null ? "" : message.toLowerCase(Locale.ROOT);
+            return !low.contains("api key") && !low.contains("api_key_invalid");
+        }
+        return false;
+    }
+
+    public static boolean isInvalidKeyError(int code, String message) {
+        if (code == 401) {
+            return true;
+        }
+        String low = message == null ? "" : message.toLowerCase(Locale.ROOT);
+        return (code == 400 || code == 403) && (low.contains("api key") || low.contains("api_key_invalid"));
+    }
+
+    public static String formatNetworkError(Exception e) {
+        if (e instanceof java.net.UnknownHostException) {
+            return "No internet / DNS unavailable — check Wi-Fi or mobile data.";
+        }
+        if (e instanceof java.net.SocketTimeoutException) {
+            return "Connection timed out — retrying or switch network.";
+        }
+        String msg = e != null ? e.getMessage() : "";
+        return (msg == null || msg.trim().isEmpty()) ? "Network connection failed." : msg.trim();
+    }
+
     public static String getPreferredGeminiModel(Context ctx) {
         if (ctx == null) {
-            return "gemini-3.8-flash";
+            return "gemini-3.5-flash-lite";
         }
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String explicit = prefs.getString(KEY_AI_MODEL, "").trim();
@@ -959,16 +1039,17 @@ public final class VictorAssistantCore {
             return explicit;
         }
         String discovered = prefs.getString(KEY_DISCOVERED_GEMINI_MODEL, "").trim();
-        if (!discovered.isEmpty()) {
+        if (!discovered.isEmpty() && !discovered.contains("2.0-flash") && !discovered.contains("1.5-")) {
             return discovered;
         }
-        return "gemini-3.8-flash";
+        return "gemini-3.5-flash-lite";
     }
 
     public static void saveDiscoveredGeminiModel(Context ctx, String model) {
         if (ctx == null || model == null || model.trim().isEmpty()) {
             return;
         }
+        clearGeminiModelOverload(model);
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_DISCOVERED_GEMINI_MODEL, model.trim())
@@ -976,50 +1057,90 @@ public final class VictorAssistantCore {
     }
 
     public static List<String> buildGeminiCandidates(Context ctx, String apiKey) {
-        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
-        String pref = getPreferredGeminiModel(ctx);
-        if (!pref.isEmpty() && !pref.contains("2.0-flash") && !pref.contains("1.5-")) {
-            out.add(pref);
-        }
-        // Current active Google Gemini models (3.8 Flash + free-tier friendly Flash-Lite & Helium).
-        out.add("gemini-3.8-flash");
-        out.add("gemini-3.5-flash-lite");
-        out.add("gemini-helium");
-        out.add("gemini-3.6-flash");
-        out.add("gemini-2.5-flash");
+        return buildGeminiCandidates(ctx, apiKey, false, false);
+    }
 
-        // Dynamically query Google's live /v1beta/models endpoint so future retirements self-heal.
-        List<String> live = discoverGeminiModels(apiKey);
-        if (!live.isEmpty()) {
-            // Prioritize the cached verified model (if still live), then current active workhorse/free-tier models.
-            java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
-            if (!pref.isEmpty() && !pref.contains("2.0-flash") && !pref.contains("1.5-") && live.contains(pref)) {
-                merged.add(pref);
-            }
-            for (String m : live) {
-                if ("gemini-3.8-flash".equals(m) || "gemini-3.5-flash-lite".equals(m) || "gemini-helium".equals(m)) {
-                    merged.add(m);
-                }
-            }
-            merged.addAll(live);
-            merged.addAll(out);
-            return new java.util.ArrayList<>(merged);
+    public static List<String> buildGeminiCandidates(Context ctx, String apiKey, boolean forceRefresh, boolean preferFast) {
+        String key = sanitizeApiKey(apiKey);
+        java.util.LinkedHashSet<String> healthy = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> cooled = new java.util.LinkedHashSet<>();
+
+        java.util.LinkedHashSet<String> defaults = new java.util.LinkedHashSet<>();
+        if (preferFast) {
+            defaults.add("gemini-3.5-flash-lite");
+            defaults.add("gemini-helium");
+            defaults.add("gemini-3.8-flash");
+        } else {
+            defaults.add("gemini-3.5-flash-lite");
+            defaults.add("gemini-3.8-flash");
+            defaults.add("gemini-helium");
         }
-        return new java.util.ArrayList<>(out);
+        defaults.add("gemini-3.6-flash");
+        defaults.add("gemini-2.5-flash");
+
+        String pref = getPreferredGeminiModel(ctx);
+        List<String> live = getCachedOrDiscoverGeminiModels(key, forceRefresh);
+
+        java.util.ArrayList<String> orderedPool = new java.util.ArrayList<>();
+        if (!pref.isEmpty() && !pref.contains("2.0-flash") && !pref.contains("1.5-")) {
+            if (live.isEmpty() || live.contains(pref)) {
+                orderedPool.add(pref);
+            }
+        }
+        // Always prioritize fast/low-congestion active models ahead of older fallbacks.
+        for (String d : defaults) {
+            if (live.isEmpty() || live.contains(d)) {
+                orderedPool.add(d);
+            }
+        }
+        orderedPool.addAll(live);
+        orderedPool.addAll(defaults);
+
+        for (String m : orderedPool) {
+            if (m == null || m.isEmpty()) continue;
+            if (isModelTemporarilyOverloaded(m)) {
+                cooled.add(m);
+            } else {
+                healthy.add(m);
+            }
+        }
+        java.util.ArrayList<String> result = new java.util.ArrayList<>(healthy);
+        result.addAll(cooled);
+        return result;
+    }
+
+    private static List<String> getCachedOrDiscoverGeminiModels(String cleanKey, boolean forceRefresh) {
+        if (cleanKey.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        int keyHash = cleanKey.hashCode();
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && keyHash == cachedLiveKeyHash && !cachedLiveModels.isEmpty()
+                && (now - cachedLiveModelsAtMs) < MODEL_CACHE_TTL_MS) {
+            return cachedLiveModels;
+        }
+        List<String> live = discoverGeminiModels(cleanKey);
+        if (!live.isEmpty()) {
+            cachedLiveModels = live;
+            cachedLiveModelsAtMs = now;
+            cachedLiveKeyHash = keyHash;
+        }
+        return live;
     }
 
     public static List<String> discoverGeminiModels(String rawKey) {
         List<String> discovered = new java.util.ArrayList<>();
-        String key = rawKey == null ? "" : rawKey.trim();
+        String key = sanitizeApiKey(rawKey);
         if (key.isEmpty()) {
             return discovered;
         }
         try {
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=" + key);
+            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
+            conn.setRequestProperty("x-goog-api-key", key);
             conn.setConnectTimeout(6000);
-            conn.setReadTimeout(8000);
+            conn.setReadTimeout(7000);
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 return discovered;
@@ -1093,11 +1214,11 @@ public final class VictorAssistantCore {
     }
 
     public static String testGeminiApiKey(Context ctx, String rawKey) {
-        String key = rawKey == null ? "" : rawKey.trim();
+        String key = sanitizeApiKey(rawKey);
         if (key.isEmpty()) {
             return "ERROR: Enter your Gemini API key first.";
         }
-        List<String> models = buildGeminiCandidates(ctx, key);
+        List<String> models = buildGeminiCandidates(ctx, key, true, true);
         String lastErr = "No compatible Gemini model responded.";
         int tried = 0;
         for (String m : models) {
@@ -1105,12 +1226,13 @@ public final class VictorAssistantCore {
             tried++;
             long t0 = System.currentTimeMillis();
             try {
-                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + m + ":generateContent?key=" + key);
+                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + m + ":generateContent");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setRequestProperty("Content-Type", "application/json");
-                conn.setConnectTimeout(8000);
-                conn.setReadTimeout(12000);
+                conn.setRequestProperty("x-goog-api-key", key);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(16000);
                 conn.setDoOutput(true);
                 JSONObject part = new JSONObject().put("text", "Reply with OK");
                 JSONObject body = new JSONObject().put("contents", new JSONArray().put(
@@ -1126,17 +1248,20 @@ public final class VictorAssistantCore {
                     return "OK: Key valid · " + m + " (" + ms + " ms)";
                 }
                 String msg = extractGeminiError(resp);
+                if (code == 503 || code == 429) {
+                    markGeminiModelOverloaded(m);
+                }
                 lastErr = "ERROR (HTTP " + code + " on " + m + "): " + msg;
-                // Stop immediately on invalid API key (400/401/403 API_KEY_INVALID); retry next model on 404/429/403 model tier limits.
-                String lowMsg = msg.toLowerCase(Locale.ROOT);
-                if (code == 400 && lowMsg.contains("api key")) {
+                if (isInvalidKeyError(code, msg)) {
                     return lastErr;
                 }
-                if (code == 401) {
+                if (!isRetryableModelStatus(code, msg)) {
                     return lastErr;
                 }
+            } catch (java.net.UnknownHostException uhe) {
+                return "ERROR: " + formatNetworkError(uhe);
             } catch (Exception e) {
-                return "ERROR: Network failed — " + e.getMessage();
+                lastErr = "ERROR (" + m + "): " + formatNetworkError(e);
             }
         }
         return lastErr;
@@ -1289,9 +1414,9 @@ public final class VictorAssistantCore {
     public static String queryGemini(Context ctx, VictorVaultDb vault, String prompt) {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String provider = prefs.getString(KEY_AI_PROVIDER, "gemini").trim().toLowerCase(Locale.ROOT);
-        String apiKey = prefs.getString(KEY_AI_API_KEY, "").trim();
+        String apiKey = sanitizeApiKey(prefs.getString(KEY_AI_API_KEY, ""));
         if (apiKey.isEmpty()) {
-            apiKey = prefs.getString(KEY_GEMINI_API_KEY, "").trim();
+            apiKey = sanitizeApiKey(prefs.getString(KEY_GEMINI_API_KEY, ""));
         }
         String customEndpoint = prefs.getString(KEY_AI_ENDPOINT, "").trim();
         String model = prefs.getString(KEY_AI_MODEL, "").trim();
@@ -1312,42 +1437,49 @@ public final class VictorAssistantCore {
         try {
             String reply;
             if ("gemini".equals(provider) && customEndpoint.isEmpty()) {
-                List<String> candidates = buildGeminiCandidates(ctx, apiKey);
+                List<String> candidates = buildGeminiCandidates(ctx, apiKey, false, false);
                 String lastErr = "Gemini API error: No compatible model responded.";
                 reply = null;
                 int tried = 0;
                 for (String gemModel : candidates) {
                     if (tried >= 6) break;
                     tried++;
-                    URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent?key=" + apiKey);
-                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod("POST");
-                    conn.setRequestProperty("Content-Type", "application/json");
-                    conn.setConnectTimeout(8000);
-                    conn.setReadTimeout(20000);
-                    conn.setDoOutput(true);
-                    JSONObject part = new JSONObject().put("text", systemPrompt + "\nUser prompt: " + prompt);
-                    JSONObject body = new JSONObject().put("contents", new JSONArray().put(
-                            new JSONObject().put("parts", new JSONArray().put(part))));
-                    try (OutputStream os = conn.getOutputStream()) {
-                        os.write(body.toString().getBytes(StandardCharsets.UTF_8));
-                    }
-                    int code = conn.getResponseCode();
-                    String resp = readHttpStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-                    if (code >= 200 && code < 300) {
-                        saveDiscoveredGeminiModel(ctx, gemModel);
-                        reply = new JSONObject(resp).getJSONArray("candidates")
-                                .getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-                                .getJSONObject(0).getString("text").trim();
-                        break;
-                    }
-                    String msg = extractGeminiError(resp);
-                    lastErr = "Gemini API error (" + code + " on " + gemModel + "): " + msg;
-                    if (code == 400 && msg.toLowerCase(Locale.ROOT).contains("api key")) {
-                        return lastErr;
-                    }
-                    if (code == 401) {
-                        return lastErr;
+                    try {
+                        URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent");
+                        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                        conn.setRequestMethod("POST");
+                        conn.setRequestProperty("Content-Type", "application/json");
+                        conn.setRequestProperty("x-goog-api-key", apiKey);
+                        conn.setConnectTimeout(10000);
+                        conn.setReadTimeout(22000);
+                        conn.setDoOutput(true);
+                        JSONObject part = new JSONObject().put("text", systemPrompt + "\nUser prompt: " + prompt);
+                        JSONObject body = new JSONObject().put("contents", new JSONArray().put(
+                                new JSONObject().put("parts", new JSONArray().put(part))));
+                        try (OutputStream os = conn.getOutputStream()) {
+                            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                        }
+                        int code = conn.getResponseCode();
+                        String resp = readHttpStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+                        if (code >= 200 && code < 300) {
+                            saveDiscoveredGeminiModel(ctx, gemModel);
+                            reply = new JSONObject(resp).getJSONArray("candidates")
+                                    .getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                                    .getJSONObject(0).getString("text").trim();
+                            break;
+                        }
+                        String msg = extractGeminiError(resp);
+                        if (code == 503 || code == 429) {
+                            markGeminiModelOverloaded(gemModel);
+                        }
+                        lastErr = "Gemini API error (" + code + " on " + gemModel + "): " + msg;
+                        if (isInvalidKeyError(code, msg) || !isRetryableModelStatus(code, msg)) {
+                            return lastErr;
+                        }
+                    } catch (java.net.UnknownHostException uhe) {
+                        return "AI Network error: " + formatNetworkError(uhe);
+                    } catch (Exception e) {
+                        lastErr = "Gemini network error (" + gemModel + "): " + formatNetworkError(e);
                     }
                 }
                 if (reply == null) {

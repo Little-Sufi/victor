@@ -268,7 +268,8 @@ public final class VictorVoiceEngine {
             listener.onStateChanged("thinking", "VICTOR transcribing your voice…");
         }
 
-        byte[] wav = VictorAudioDsp.wrapPcm16AsWav(pcmBytes, SAMPLE_RATE, 1);
+        byte[] normalizedPcm = VictorAudioDsp.normalizeQuietPcm16(pcmBytes);
+        byte[] wav = VictorAudioDsp.wrapPcm16AsWav(normalizedPcm, SAMPLE_RATE, 1);
         String transcript = transcribeAudioWav(wav);
         if (cancelRequested.get()) {
             return;
@@ -412,12 +413,230 @@ public final class VictorVoiceEngine {
         playbackThread.start();
     }
 
+    public boolean hasGeminiKey() {
+        return !getActiveGeminiKey().isEmpty();
+    }
+
+    private String getActiveGeminiKey() {
+        SharedPreferences prefs = appContext.getSharedPreferences(VictorAssistantCore.PREFS_NAME, Context.MODE_PRIVATE);
+        String provider = prefs.getString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini").trim().toLowerCase(Locale.ROOT);
+        String apiKey = VictorAssistantCore.sanitizeApiKey(prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, ""));
+        String geminiKey = VictorAssistantCore.sanitizeApiKey(prefs.getString(VictorAssistantCore.KEY_GEMINI_API_KEY, ""));
+        if ("gemini".equals(provider) && !apiKey.isEmpty()) {
+            return apiKey;
+        }
+        return geminiKey;
+    }
+
+    /**
+     * Synthesizes VICTOR speech using Gemini's neural voices (Charon / Fenrir) matching
+     * PC core/voice_profiles.py tone directions, writing a playable 24 kHz mono WAV file.
+     * Falls back cleanly across gemini-3.8-flash-lite-tts, gemini-3.8-flash-tts, and
+     * legacy gemini-2.5-flash-preview-tts. Returns false if offline/unconfigured so the
+     * caller can smoothly fall back to on-device TextToSpeech + VictorAudioDsp.
+     */
+    public boolean synthesizeGeminiSpeech(String text, VictorAudioDsp.VoicePreset preset, File outWav) {
+        String apiKey = getActiveGeminiKey();
+        if (apiKey.isEmpty() || text == null || text.trim().isEmpty() || outWav == null) {
+            return false;
+        }
+        String spoken = text.trim();
+        if (spoken.length() > 650) {
+            spoken = spoken.substring(0, 650);
+        }
+        String voice = (preset != null && preset.providerVoice != null) ? preset.providerVoice : "Charon";
+        String style = (preset != null && preset.styleDirection != null) ? preset.styleDirection : "";
+
+        // Primary: v1beta Interactions API (gemini-3.8-flash-lite-tts for low latency, then studio flash-tts).
+        String[] interactionModels = new String[]{"gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"};
+        for (String ttsModel : interactionModels) {
+            if (playbackCancelled.get()) {
+                return false;
+            }
+            if (VictorAssistantCore.isModelTemporarilyOverloaded(ttsModel)) {
+                continue;
+            }
+            if (tryInteractionsTts(apiKey, ttsModel, spoken, voice, style, outWav)) {
+                return true;
+            }
+        }
+
+        // Fallback: legacy generateContent audio modality (returns raw L16 PCM or WAV).
+        if (!playbackCancelled.get() && !VictorAssistantCore.isModelTemporarilyOverloaded("gemini-2.5-flash-preview-tts")) {
+            return tryGenerateContentTts(apiKey, "gemini-2.5-flash-preview-tts", spoken, voice, outWav);
+        }
+        return false;
+    }
+
+    private boolean tryInteractionsTts(String apiKey, String model, String text, String voice, String style, File outWav) {
+        try {
+            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/interactions");
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("x-goog-api-key", apiKey);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(16000);
+            conn.setDoOutput(true);
+
+            JSONObject textBlock = new JSONObject()
+                    .put("type", "text")
+                    .put("text", text);
+            if (!style.isEmpty()) {
+                textBlock.put("annotations", new JSONArray().put(
+                        new JSONObject()
+                                .put("type", "speech_metadata")
+                                .put("style", style)));
+            }
+            JSONObject body = new JSONObject()
+                    .put("model", model)
+                    .put("input", new JSONArray().put(
+                            new JSONObject()
+                                    .put("type", "user_input")
+                                    .put("content", new JSONArray().put(textBlock))))
+                    .put("response_format", new JSONObject().put("type", "audio"))
+                    .put("generation_config", new JSONObject()
+                            .put("speech_config", new JSONArray().put(
+                                    new JSONObject().put("voice", voice))));
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) {
+                if (code == 503 || code == 429) {
+                    VictorAssistantCore.markGeminiModelOverloaded(model);
+                }
+                return false;
+            }
+            String b64Audio = extractInteractionsAudioBase64(resp);
+            if (b64Audio == null || b64Audio.isEmpty()) {
+                return false;
+            }
+            byte[] decoded = Base64.decode(b64Audio, Base64.DEFAULT);
+            return writeAudioAsWav(decoded, "audio/wav", outWav);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private String extractInteractionsAudioBase64(String resp) {
+        try {
+            JSONObject root = new JSONObject(resp);
+            JSONArray steps = root.optJSONArray("steps");
+            if (steps != null) {
+                for (int i = steps.length() - 1; i >= 0; i--) {
+                    JSONObject step = steps.optJSONObject(i);
+                    if (step == null || !"model_output".equals(step.optString("type"))) continue;
+                    JSONArray content = step.optJSONArray("content");
+                    if (content == null) continue;
+                    for (int j = content.length() - 1; j >= 0; j--) {
+                        JSONObject item = content.optJSONObject(j);
+                        if (item != null && "audio".equals(item.optString("type"))) {
+                            String data = item.optString("data", "");
+                            if (!data.isEmpty()) {
+                                return data;
+                            }
+                        }
+                    }
+                }
+            }
+            JSONObject outAudio = root.optJSONObject("output_audio");
+            if (outAudio != null) {
+                return outAudio.optString("data", "");
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    private boolean tryGenerateContentTts(String apiKey, String model, String text, String voice, File outWav) {
+        try {
+            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent");
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("x-goog-api-key", apiKey);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(16000);
+            conn.setDoOutput(true);
+
+            JSONObject part = new JSONObject().put("text", text);
+            JSONObject speechCfg = new JSONObject().put("voiceConfig",
+                    new JSONObject().put("prebuiltVoiceConfig",
+                            new JSONObject().put("voiceName", voice)));
+            JSONObject genCfg = new JSONObject()
+                    .put("responseModalities", new JSONArray().put("AUDIO"))
+                    .put("speechConfig", speechCfg);
+            JSONObject body = new JSONObject()
+                    .put("contents", new JSONArray().put(
+                            new JSONObject().put("parts", new JSONArray().put(part))))
+                    .put("generationConfig", genCfg);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code < 200 || code >= 300) {
+                if (code == 503 || code == 429) {
+                    VictorAssistantCore.markGeminiModelOverloaded(model);
+                }
+                return false;
+            }
+            JSONArray candidates = new JSONObject(resp).optJSONArray("candidates");
+            if (candidates == null || candidates.length() == 0) {
+                return false;
+            }
+            JSONArray parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+            for (int i = 0; i < parts.length(); i++) {
+                JSONObject inline = parts.getJSONObject(i).optJSONObject("inlineData");
+                if (inline != null && !inline.optString("data", "").isEmpty()) {
+                    String mime = inline.optString("mimeType", "audio/L16;rate=24000");
+                    byte[] decoded = Base64.decode(inline.getString("data"), Base64.DEFAULT);
+                    return writeAudioAsWav(decoded, mime, outWav);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private static boolean writeAudioAsWav(byte[] decoded, String mimeType, File outWav) {
+        if (decoded == null || decoded.length < 44) {
+            return false;
+        }
+        boolean isRiff = decoded[0] == 'R' && decoded[1] == 'I' && decoded[2] == 'F' && decoded[3] == 'F';
+        byte[] wavBytes;
+        if (isRiff) {
+            wavBytes = decoded;
+        } else {
+            int rate = 24000;
+            if (mimeType != null) {
+                java.util.regex.Matcher rm = java.util.regex.Pattern.compile("rate=(\\d+)").matcher(mimeType);
+                if (rm.find()) {
+                    try {
+                        rate = Math.max(8000, Math.min(48000, Integer.parseInt(rm.group(1))));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            wavBytes = VictorAudioDsp.wrapPcm16AsWav(decoded, rate, 1);
+        }
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outWav)) {
+            fos.write(wavBytes);
+            fos.flush();
+            return outWav.exists() && outWav.length() > 44;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private String transcribeAudioWav(byte[] wavBytes) {
         SharedPreferences prefs = appContext.getSharedPreferences(VictorAssistantCore.PREFS_NAME, Context.MODE_PRIVATE);
         String provider = prefs.getString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini").trim().toLowerCase(Locale.ROOT);
-        String apiKey = prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, "").trim();
-        String geminiKey = prefs.getString(VictorAssistantCore.KEY_GEMINI_API_KEY, "").trim();
-        String model = prefs.getString(VictorAssistantCore.KEY_AI_MODEL, "").trim();
+        String apiKey = VictorAssistantCore.sanitizeApiKey(prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, ""));
 
         if ("groq".equals(provider) && !apiKey.isEmpty()) {
             return transcribeWhisper("https://api.groq.com/openai/v1/audio/transcriptions", apiKey, "whisper-large-v3-turbo", wavBytes);
@@ -426,25 +645,24 @@ public final class VictorVoiceEngine {
             return transcribeWhisper("https://api.openai.com/v1/audio/transcriptions", apiKey, "whisper-1", wavBytes);
         }
 
-        String activeGeminiKey = ("gemini".equals(provider) && !apiKey.isEmpty()) ? apiKey : geminiKey;
+        String activeGeminiKey = getActiveGeminiKey();
         if (!activeGeminiKey.isEmpty()) {
-            java.util.List<String> candidates = VictorAssistantCore.buildGeminiCandidates(appContext, activeGeminiKey);
-            String lastErr = "__ERR__:No active Gemini model responded.";
+            java.util.List<String> candidates = VictorAssistantCore.buildGeminiCandidates(appContext, activeGeminiKey, false, true);
+            String lastErr = "__ERR__:All Gemini voice models are temporarily busy — try again in a moment.";
             int tried = 0;
             for (String m : candidates) {
+                if (cancelRequested.get()) {
+                    return "";
+                }
                 if (tried >= 5) break;
                 tried++;
                 String res = transcribeGemini(activeGeminiKey, m, wavBytes);
-                if (res != null && !res.startsWith("__ERR_404__:") && !res.startsWith("__ERR__:")) {
+                if (res != null && !res.startsWith("__ERR_RETRY__:") && !res.startsWith("__ERR__:")) {
                     VictorAssistantCore.saveDiscoveredGeminiModel(appContext, m);
                     return res;
                 }
-                if (res != null && res.startsWith("__ERR_404__:")) {
-                    lastErr = "__ERR__:" + res.substring(12);
-                    continue;
-                }
-                if (res != null && (res.contains("(429)") || res.contains("(403)"))) {
-                    lastErr = res;
+                if (res != null && res.startsWith("__ERR_RETRY__:")) {
+                    lastErr = "__ERR__:" + res.substring(14);
                     continue;
                 }
                 return res;
@@ -457,11 +675,12 @@ public final class VictorVoiceEngine {
 
     private String transcribeGemini(String apiKey, String model, byte[] wavBytes) {
         try {
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey);
+            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/json");
-            conn.setConnectTimeout(8000);
+            conn.setRequestProperty("x-goog-api-key", apiKey);
+            conn.setConnectTimeout(10000);
             conn.setReadTimeout(22000);
             conn.setDoOutput(true);
 
@@ -482,8 +701,14 @@ public final class VictorVoiceEngine {
             String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
             if (code < 200 || code >= 300) {
                 String msg = extractErrorMessage(resp);
-                if (code == 404) {
-                    return "__ERR_404__:Gemini model error (404): " + msg;
+                if (code == 503 || code == 429) {
+                    VictorAssistantCore.markGeminiModelOverloaded(model);
+                }
+                if (VictorAssistantCore.isInvalidKeyError(code, msg)) {
+                    return "__ERR__:Invalid Gemini API key (" + code + "). Check SETUP -> API Key & Test.";
+                }
+                if (VictorAssistantCore.isRetryableModelStatus(code, msg)) {
+                    return "__ERR_RETRY__:Gemini voice busy (" + code + " on " + model + "): " + msg;
                 }
                 return "__ERR__:Gemini voice error (" + code + "): " + msg;
             }
@@ -493,8 +718,10 @@ public final class VictorVoiceEngine {
             }
             JSONArray parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts");
             return parts.getJSONObject(0).optString("text", "").trim();
+        } catch (java.net.UnknownHostException uhe) {
+            return "__ERR__:" + VictorAssistantCore.formatNetworkError(uhe);
         } catch (Exception e) {
-            return "__ERR__:Gemini voice network error: " + e.getMessage();
+            return "__ERR_RETRY__:Voice network blip (" + model + "): " + VictorAssistantCore.formatNetworkError(e);
         }
     }
 

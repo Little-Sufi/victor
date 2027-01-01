@@ -127,7 +127,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR v5.2.1");
+        badge.setText("VICTOR v5.2.2");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -429,7 +429,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     }
 
     private void speakVictorDsp(String text) {
-        if (tts == null || muted || text == null || text.trim().isEmpty()) {
+        if (muted || text == null || text.trim().isEmpty()) {
             handleTtsFallbackFinish();
             return;
         }
@@ -441,15 +441,47 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         if (clean.length() > 750) {
             clean = clean.substring(0, 750);
         }
+        final String spokenText = clean;
+        final int seqSnap = utteranceSeq.incrementAndGet();
+        final VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(activeChar);
+        final File wavFile = new File(getCacheDir(), "victor_dsp_" + seqSnap + ".wav");
 
-        String uttId = "victor_dsp_" + utteranceSeq.incrementAndGet();
-        File wavFile = new File(getCacheDir(), uttId + ".wav");
+        if (voiceEngine != null && voiceEngine.hasGeminiKey()) {
+            new Thread(() -> {
+                boolean ok = voiceEngine.synthesizeGeminiSpeech(spokenText, preset, wavFile);
+                if (muted || utteranceSeq.get() != seqSnap) {
+                    if (wavFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        wavFile.delete();
+                    }
+                    return;
+                }
+                if (ok && wavFile.exists() && wavFile.length() > 44) {
+                    voiceEngine.playWavWithDsp(wavFile, preset.dspEffect, this::handleTtsFallbackFinish);
+                } else {
+                    uiHandler.post(() -> {
+                        if (!muted && utteranceSeq.get() == seqSnap) {
+                            speakLocalTtsFallback(spokenText, seqSnap, wavFile);
+                        }
+                    });
+                }
+            }, "victor-gemini-tts").start();
+            return;
+        }
+        speakLocalTtsFallback(spokenText, seqSnap, wavFile);
+    }
+
+    private void speakLocalTtsFallback(String clean, int seqSnap, File wavFile) {
+        if (tts == null || muted || utteranceSeq.get() != seqSnap) {
+            handleTtsFallbackFinish();
+            return;
+        }
+        String uttId = "victor_dsp_" + seqSnap;
         int res = tts.synthesizeToFile(clean, null, wavFile, uttId);
         if (res != TextToSpeech.SUCCESS) {
             tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "victor_direct_" + uttId);
             uiHandler.postDelayed(this::handleTtsFallbackFinish, Math.max(1800, clean.length() * 55L));
         } else {
-            final int seqSnap = utteranceSeq.get();
             uiHandler.postDelayed(() -> {
                 if (utteranceSeq.get() == seqSnap && "speaking".equals(status) && outputLevel == 0f) {
                     handleTtsFallbackFinish();
@@ -596,6 +628,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     }
 
     private void stopAllSpeech() {
+        utteranceSeq.incrementAndGet();
         if (voiceEngine != null) {
             voiceEngine.stopPlayback();
         }
@@ -956,7 +989,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             if (cb != null && cb.hasPrimaryClip() && cb.getPrimaryClip() != null && cb.getPrimaryClip().getItemCount() > 0) {
                 CharSequence clip = cb.getPrimaryClip().getItemAt(0).coerceToText(this);
                 if (clip != null) {
-                    keyInp.setText(clip.toString().trim());
+                    keyInp.setText(VictorAssistantCore.sanitizeApiKey(clip.toString()));
                 }
             }
         });
@@ -991,7 +1024,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 .setTitle("API Key & Test")
                 .setView(layout)
                 .setPositiveButton("Save Key", (d, w) -> {
-                    String savedKey = keyInp.getText().toString().trim();
+                    String savedKey = VictorAssistantCore.sanitizeApiKey(keyInp.getText().toString());
                     SharedPreferences.Editor ed = prefs.edit()
                             .putString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini")
                             .putString(VictorAssistantCore.KEY_AI_MODEL, "")
@@ -1000,6 +1033,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                             .putString(VictorAssistantCore.KEY_GEMINI_API_KEY, savedKey);
                     if (!savedKey.equals(previousKey)) {
                         ed.putString(VictorAssistantCore.KEY_DISCOVERED_GEMINI_MODEL, "");
+                        VictorAssistantCore.resetGeminiModelCache();
                     }
                     ed.apply();
                     subtitle = savedKey.isEmpty() ? "API key cleared." : "API key saved — VICTOR voice & chat ready.";
@@ -1012,9 +1046,12 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         dialog.setOnShowListener(di -> {
             Button testBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
             testBtn.setOnClickListener(v -> {
-                String keyToTest = keyInp.getText().toString().trim();
+                String keyToTest = VictorAssistantCore.sanitizeApiKey(keyInp.getText().toString());
+                if (!keyToTest.equals(previousKey)) {
+                    VictorAssistantCore.resetGeminiModelCache();
+                }
                 resultTxt.setTextColor(Color.parseColor("#38BDF8"));
-                resultTxt.setText("Testing API key against Gemini…");
+                resultTxt.setText("Testing API key across active Gemini models…");
                 testBtn.setEnabled(false);
                 new Thread(() -> {
                     String out = VictorAssistantCore.testGeminiApiKey(MainActivity.this, keyToTest);
@@ -1297,14 +1334,17 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
         @JavascriptInterface
         public void saveApiKey(String keyName, String value) {
-            String v = value == null ? "" : value.trim();
+            String v = VictorAssistantCore.sanitizeApiKey(value);
             if ("GEMINI_API_KEY".equalsIgnoreCase(keyName) && !v.isEmpty()) {
                 SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
                 prefs.edit()
                         .putString(VictorAssistantCore.KEY_GEMINI_API_KEY, v)
                         .putString(VictorAssistantCore.KEY_AI_API_KEY, v)
                         .putString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini")
+                        .putString(VictorAssistantCore.KEY_AI_MODEL, "")
+                        .putString(VictorAssistantCore.KEY_DISCOVERED_GEMINI_MODEL, "")
                         .apply();
+                VictorAssistantCore.resetGeminiModelCache();
                 subtitle = "Gemini API key saved securely on device.";
                 pushStateToHud();
             }
