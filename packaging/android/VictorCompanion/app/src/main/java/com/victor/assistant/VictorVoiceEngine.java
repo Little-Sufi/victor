@@ -40,8 +40,8 @@ public final class VictorVoiceEngine {
     private static final int FRAME_SAMPLES = 320; // 20 ms
     private static final int FRAME_BYTES = FRAME_SAMPLES * 2;
     private static final long MAX_UTTERANCE_MS = 10000L;
-    private static final long NO_SPEECH_TIMEOUT_MS = 6000L;
-    private static final long END_SILENCE_MS = 500L;
+    private static final long NO_SPEECH_TIMEOUT_MS = 5000L;
+    private static final long END_SILENCE_MS = 450L;
     private static final int CALIBRATION_FRAMES = 6; // ~120 ms
 
     public interface Listener {
@@ -303,8 +303,15 @@ public final class VictorVoiceEngine {
             try {
                 JSONObject obj = new JSONObject(single.substring(9));
                 String heard = obj.optString("heard", "").trim();
+                boolean directed = obj.optBoolean("directed", true);
                 String cmd = obj.optString("cmd", "").trim();
                 String reply = obj.optString("reply", "").trim();
+                if (!directed && cmd.isEmpty()) {
+                    if (listener != null) {
+                        listener.onStateChanged("idle", "Listening silently (not addressed to VICTOR).");
+                    }
+                    return;
+                }
                 if (!heard.isEmpty() || !cmd.isEmpty() || !reply.isEmpty()) {
                     if (listener != null) {
                         listener.onAudioTurnResult(heard, cmd, reply);
@@ -914,9 +921,11 @@ public final class VictorVoiceEngine {
             String b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP);
             String prompt = "You are VICTOR, an instant robotic AI assistant on Android. "
                     + "Listen to the audio and respond with ONLY minified JSON (no markdown): "
-                    + "{\"heard\":\"exact words\",\"cmd\":\"short Android command or empty\",\"reply\":\"1 crisp sentence addressing Sir\"}. "
+                    + "{\"heard\":\"exact words\",\"directed\":true/false,\"cmd\":\"short Android command or empty\",\"reply\":\"1 crisp sentence addressing Sir\"}. "
+                    + "Set directed=false if the speaker is talking to someone else or background noise (leave cmd and reply empty). "
+                    + "Set directed=true if they say Hey Victor / Victor, continue chatting with you, or give a direct phone command. "
                     + "Use cmd for ANY phone action (e.g. 'open YouTube and search lo-fi', 'turn on flashlight', 'volume up', 'battery status', 'wifi off', 'search ...', 'call ...'). "
-                    + "If no intelligible speech, return {\"heard\":\"\",\"cmd\":\"\",\"reply\":\"\"}.";
+                    + "If no intelligible speech, return {\"heard\":\"\",\"directed\":false,\"cmd\":\"\",\"reply\":\"\"}.";
             JSONObject textPart = new JSONObject().put("text", prompt);
             JSONObject audioPart = new JSONObject().put("inlineData",
                     new JSONObject().put("mimeType", "audio/wav").put("data", b64));

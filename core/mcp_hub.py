@@ -946,6 +946,120 @@ class MCPHub:
         self._save_config_atomic()
         return {"ok": True, "removed": name}
 
+    PRESET_MCP_SERVERS: dict[str, dict[str, Any]] = {
+        "playwright": {"command": "npx", "args": ["-y", "@playwright/mcp@latest"], "transport": "stdio", "description": "Real browser automation, screenshots, clicking, and form filling"},
+        "fetch": {"command": "uvx", "args": ["mcp-server-fetch"], "transport": "stdio", "description": "Fetch web pages and convert to clean markdown"},
+        "sequential_thinking": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"], "transport": "stdio", "description": "Structured step-by-step reasoning and planning"},
+        "time": {"command": "uvx", "args": ["mcp-server-time"], "transport": "stdio", "description": "Time zone conversion and live clock queries"},
+        "memory": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"], "transport": "stdio", "description": "Persistent knowledge-graph memory across sessions"},
+        "filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."], "transport": "stdio", "description": "Sandboxed file read/write/search operations"},
+        "sqlite": {"command": "uvx", "args": ["mcp-server-sqlite"], "transport": "stdio", "description": "SQLite database inspection and SQL queries"},
+        "github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "transport": "stdio", "env_keys": ["GITHUB_PERSONAL_ACCESS_TOKEN"], "description": "Repositories, PRs, issues, actions, and code search"},
+        "gitlab": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-gitlab"], "transport": "stdio", "env_keys": ["GITLAB_PERSONAL_ACCESS_TOKEN"], "description": "GitLab repos, merge requests, issues, and CI"},
+        "postgres": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres"], "transport": "stdio", "env_keys": ["POSTGRES_URL"], "description": "PostgreSQL schema inspection and read/write SQL"},
+        "supabase": {"command": "npx", "args": ["-y", "@supabase/mcp-server-supabase"], "transport": "stdio", "env_keys": ["SUPABASE_ACCESS_TOKEN"], "description": "Supabase database, auth, storage, and edge functions"},
+        "sentry": {"command": "uvx", "args": ["mcp-server-sentry"], "transport": "stdio", "env_keys": ["SENTRY_AUTH_TOKEN"], "description": "Error tracking, stack traces, and issue triage"},
+        "docker": {"command": "uvx", "args": ["mcp-server-docker"], "transport": "stdio", "description": "Docker containers, images, volumes, and compose stacks"},
+        "linear": {"command": "npx", "args": ["-y", "linear-mcp-server"], "transport": "stdio", "env_keys": ["LINEAR_API_KEY"], "description": "Linear issues, sprints, projects, and roadmaps"},
+        "notion": {"command": "npx", "args": ["-y", "@notionhq/notion-mcp-server"], "transport": "stdio", "env_keys": ["NOTION_TOKEN"], "description": "Notion pages, databases, docs, and search"},
+        "slack": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-slack"], "transport": "stdio", "env_keys": ["SLACK_BOT_TOKEN", "SLACK_TEAM_ID"], "description": "Slack channels, messages, threads, and reactions"},
+        "google_drive": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-gdrive"], "transport": "stdio", "env_keys": ["GOOGLE_APPLICATION_CREDENTIALS"], "description": "Google Drive files, Docs, Sheets, and Slides search"},
+        "cloudflare": {"command": "npx", "args": ["-y", "@cloudflare/mcp-server-cloudflare"], "transport": "stdio", "env_keys": ["CLOUDFLARE_API_TOKEN"], "description": "Workers, KV, R2, DNS, and edge deployments"},
+        "vercel": {"command": "npx", "args": ["-y", "@vercel/mcp-server-vercel"], "transport": "stdio", "env_keys": ["VERCEL_TOKEN"], "description": "Vercel deployments, logs, domains, and projects"},
+        "stripe": {"command": "npx", "args": ["-y", "@stripe/mcp"], "transport": "stdio", "env_keys": ["STRIPE_SECRET_KEY"], "description": "Stripe customers, invoices, payments, and subscriptions"},
+        "shopify": {"command": "npx", "args": ["-y", "@shopify/dev-mcp"], "transport": "stdio", "env_keys": ["SHOPIFY_ACCESS_TOKEN"], "description": "Shopify storefront products, orders, and analytics"},
+        "figma": {"command": "npx", "args": ["-y", "figma-developer-mcp"], "transport": "stdio", "env_keys": ["FIGMA_API_KEY"], "description": "Figma frames, components, styles, and design tokens"},
+        "victor_mobile": {"transport": "http", "url": "http://127.0.0.1:8080/mcp", "description": "VICTOR Android Companion full-phone MCP (12 native control tools)"},
+    }
+
+    def list_preset_servers(self) -> list[dict[str, Any]]:
+        """List 1-click universal MCP server presets with installed status."""
+        out: list[dict[str, Any]] = []
+        for pid, meta in self.PRESET_MCP_SERVERS.items():
+            out.append({
+                "id": pid,
+                "transport": meta.get("transport", "stdio"),
+                "command": meta.get("command", ""),
+                "url": meta.get("url", ""),
+                "description": meta.get("description", ""),
+                "env_keys": list(meta.get("env_keys", [])),
+                "installed": pid in self.servers,
+                "enabled": bool(self.servers[pid].enabled) if pid in self.servers else False,
+            })
+        return out
+
+    def install_preset_server(self, preset_id: str, enabled: bool = True) -> dict[str, Any]:
+        """Install and enable a preset MCP server into mcp_servers.json."""
+        key = (preset_id or "").strip().lower()
+        if key not in self.PRESET_MCP_SERVERS:
+            return {"ok": False, "error": f"Unknown MCP preset: {preset_id}"}
+        meta = self.PRESET_MCP_SERVERS[key]
+        return self.add_or_update_server(
+            name=key,
+            transport=meta.get("transport", "stdio"),
+            command=meta.get("command", ""),
+            args=list(meta.get("args", [])),
+            url=meta.get("url", ""),
+            description=meta.get("description", ""),
+            env_keys=list(meta.get("env_keys", [])),
+            enabled=enabled,
+        )
+
+    def import_mcp_json(self, raw_json: str) -> dict[str, Any]:
+        """Import any standard {\"mcpServers\": {...}} configuration JSON (stdio, sse, streamable_http, http)."""
+        try:
+            data = json.loads(raw_json or "{}")
+        except Exception as e:
+            return {"ok": False, "error": f"Invalid JSON: {e}"}
+        servers_map = data.get("mcpServers") if isinstance(data, dict) else None
+        if not isinstance(servers_map, dict) or not servers_map:
+            return {"ok": False, "error": "JSON must contain a non-empty 'mcpServers' object."}
+        imported: list[str] = []
+        skipped: list[str] = []
+        for raw_name, cfg in servers_map.items():
+            if not isinstance(cfg, dict):
+                skipped.append(str(raw_name))
+                continue
+            url = str(cfg.get("url") or cfg.get("serverUrl") or cfg.get("httpUrl") or "").strip()
+            cmd = str(cfg.get("command") or "").strip()
+            transport = str(cfg.get("transport") or cfg.get("type") or ("http" if url else "stdio")).strip().lower()
+            if transport == "streamable-http":
+                transport = "streamable_http"
+            env_raw = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+            env_keys = [str(k) for k in env_raw.keys()]
+            res = self.add_or_update_server(
+                name=str(raw_name),
+                transport=transport,
+                command=cmd,
+                args=[str(a) for a in (cfg.get("args") or [])],
+                url=url,
+                description=str(cfg.get("description") or f"Imported MCP server ({raw_name})"),
+                env_keys=env_keys,
+                enabled=bool(cfg.get("enabled", True)),
+            )
+            if res.get("ok"):
+                imported.append(res["name"])
+            else:
+                skipped.append(str(raw_name))
+        return {"ok": bool(imported), "imported": imported, "skipped": skipped}
+
+    def export_mcp_json(self) -> str:
+        """Export registered MCP servers in portable {\"mcpServers\": {...}} JSON format (secret values masked as ${VAR})."""
+        out: dict[str, dict[str, Any]] = {}
+        for name, cfg in self.servers.items():
+            entry: dict[str, Any] = {"transport": cfg.transport, "enabled": bool(cfg.enabled)}
+            if cfg.url:
+                entry["url"] = cfg.url
+            if cfg.command:
+                entry["command"] = cfg.command
+                entry["args"] = list(cfg.args)
+            if cfg.env:
+                entry["env"] = {k: f"${{{k}}}" for k in cfg.env.keys()}
+            if cfg.description:
+                entry["description"] = cfg.description
+            out[name] = entry
+        return json.dumps({"mcpServers": out}, indent=2)
+
     def get_summary(self) -> dict[str, Any]:
         """Returns structured summary of registered MCP servers and capabilities."""
         server_list = self.list_server_cards()
@@ -953,6 +1067,7 @@ class MCPHub:
             "status": "online",
             "total_servers": len(self.servers),
             "active_servers": sum(1 for s in self.servers.values() if s.enabled),
+            "preset_count": len(self.PRESET_MCP_SERVERS),
             "servers": server_list,
             "callable_tools_count": len(self.get_callable_tools()),
         }

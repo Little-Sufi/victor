@@ -61,34 +61,34 @@ public final class VictorAudioDsp {
                         "megatron",
                         "Fenrir",
                         "metallic_bass",
-                        "commanding, menacing, cold metallic baritone; dominant posture, deliberate pace, crisp consonants, controlled aggression",
-                        0.62f,
-                        0.92f);
+                        "commanding, cold metallic baritone; brisk decisive pace, crisp consonants, zero dragging",
+                        0.66f,
+                        1.04f);
             case "ultron":
                 return new VoicePreset(
                         "ultron",
                         "Fenrir",
                         "radio",
-                        "precise, sardonic, mechanical, philosophical, controlled; low-register confidence and clipped tactical phrasing",
-                        0.78f,
-                        0.97f);
+                        "precise, mechanical, controlled; crisp fast cadence and clipped tactical phrasing",
+                        0.80f,
+                        1.06f);
             case "victor":
                 return new VoicePreset(
                         "Victor",
                         "Fenrir",
                         "none",
-                        "polite, concise, British butler-like, dry wit, analytical",
-                        0.90f,
-                        1.00f);
+                        "polite, brisk, concise, British butler-like, dry wit, analytical, instant replies",
+                        0.92f,
+                        1.06f);
             case "optimus_prime":
             default:
                 return new VoicePreset(
                         "optimus_prime",
                         "Charon",
                         "metallic_bass",
-                        "deep, grounded, resonant alpha-leader delivery; firm downward cadence, calm authority, concise commands, controlled strength, cinematic pauses without dragging",
-                        0.68f,
-                        0.94f);
+                        "deep, grounded, resonant alpha-leader delivery; brisk natural conversational pace, crisp consonants, firm downward cadence, calm authority, zero lag or dragging",
+                        0.72f,
+                        1.06f);
         }
     }
 

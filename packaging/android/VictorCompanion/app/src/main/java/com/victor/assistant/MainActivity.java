@@ -70,9 +70,10 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     private final AtomicInteger utteranceSeq = new AtomicInteger(0);
 
     private volatile boolean muted = false;
-    private volatile boolean handsFreeMode = false;
+    private volatile boolean handsFreeMode = true;
+    private volatile long followupUntilMs = 0L;
     private volatile String status = "idle";
-    private volatile String subtitle = "VICTOR Android Online — tap MIC or top-middle orb.";
+    private volatile String subtitle = "VICTOR Always-On Ready — say 'Hey Victor' or give a command.";
     private volatile String activeVoice = "Charon";
     private volatile String activeChar = "optimus_prime";
     private volatile String windowMode = "compact";
@@ -86,6 +87,9 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        SharedPreferences initPrefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
+        handsFreeMode = initPrefs.getBoolean(VictorAssistantCore.KEY_ALWAYS_LISTEN, true);
 
         webServer = new VictorLocalWebServer(this);
         webServer.start();
@@ -129,7 +133,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR v5.3.0");
+        badge.setText("VICTOR v5.4.0");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -139,7 +143,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         micBtn.setOnClickListener(v -> startVoiceCapture());
         quickBar.addView(micBtn);
 
-        hfBtn = makeQuickBtn("HF OFF", "#334155");
+        hfBtn = makeQuickBtn(handsFreeMode ? "HF ON" : "HF OFF", handsFreeMode ? "#0EA5E9" : "#334155");
         hfBtn.setOnClickListener(v -> toggleHandsFreeMode());
         quickBar.addView(hfBtn);
 
@@ -184,6 +188,18 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         handleLaunchIntent(getIntent());
         scheduleTelemetryPush();
         startPcSyncLoop();
+
+        // Auto-start always-on selective Live listening when permissions & key are ready.
+        if (handsFreeMode && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                && voiceEngine != null && voiceEngine.hasAudioTranscriptionProvider()) {
+            uiHandler.postDelayed(() -> {
+                if (handsFreeMode && !isFinishing() && !muted
+                        && (liveSession == null || !liveSession.isActive())
+                        && (voiceEngine == null || !voiceEngine.isListening())) {
+                    startVoiceCapture();
+                }
+            }, 650);
+        }
     }
 
     private void maybeAutoStartTopOrb() {
@@ -284,12 +300,16 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     private void toggleHandsFreeMode() {
         handsFreeMode = !handsFreeMode;
+        getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(VictorAssistantCore.KEY_ALWAYS_LISTEN, handsFreeMode)
+                .apply();
         if (liveSession != null) {
             liveSession.setHandsFree(handsFreeMode);
         }
         subtitle = handsFreeMode
-                ? "Hands-free Live mode ON — speak & interrupt naturally."
-                : "Hands-free mode OFF — tap MIC when you want to speak.";
+                ? "Always-On ON — say 'Hey Victor' or a command anytime."
+                : "Always-On paused — tap MIC when you want to speak.";
         updateQuickButtons();
         pushStateToHud();
         if (handsFreeMode && (liveSession == null || !liveSession.isActive()) && !voiceEngine.isListening()) {
@@ -405,6 +425,16 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         subtitle = newSubtitle;
         updateQuickButtons();
         pushStateToHud();
+        if ("idle".equals(newStatus) && handsFreeMode && !muted && !isFinishing()
+                && (newSubtitle == null || (!newSubtitle.contains("cancelled") && !newSubtitle.contains("Stopped")))) {
+            uiHandler.postDelayed(() -> {
+                if (handsFreeMode && !muted && !isFinishing()
+                        && (liveSession == null || !liveSession.isActive())
+                        && (voiceEngine == null || !voiceEngine.isListening())) {
+                    voiceEngine.startListening();
+                }
+            }, 320);
+        }
     }
 
     @Override
@@ -421,19 +451,48 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     @Override
     public void onTranscript(String transcript) {
+        boolean inFollowup = System.currentTimeMillis() < followupUntilMs;
+        if (handsFreeMode && !VictorAssistantCore.shouldEngageSpokenInput(transcript, inFollowup)) {
+            subtitle = "Listening silently (not addressed to VICTOR).";
+            pushStateToHud();
+            uiHandler.postDelayed(() -> {
+                if (handsFreeMode && !muted && !isFinishing() && !voiceEngine.isListening()) {
+                    voiceEngine.startListening();
+                }
+            }, 250);
+            return;
+        }
+        String cleanCmd = VictorAssistantCore.stripWakePrefix(transcript);
+        followupUntilMs = System.currentTimeMillis() + 12000L;
         status = "thinking";
-        subtitle = "🎤 You: " + transcript;
+        subtitle = "🎤 You: " + cleanCmd;
         pushStateToHud();
-        runAssistantCommand(transcript);
+        runAssistantCommand(cleanCmd);
     }
 
     @Override
     public void onAudioTurnResult(String heard, String cmd, String reply) {
-        if (heard != null && !heard.isEmpty() && handleLocalUiVoiceCommand(heard)) {
+        boolean inFollowup = System.currentTimeMillis() < followupUntilMs;
+        String effectiveHeard = heard == null ? "" : heard.trim();
+        if (handsFreeMode && (cmd == null || cmd.trim().isEmpty())
+                && !VictorAssistantCore.shouldEngageSpokenInput(effectiveHeard, inFollowup)) {
+            status = "idle";
+            subtitle = "Listening silently (not addressed to VICTOR).";
+            pushStateToHud();
+            uiHandler.postDelayed(() -> {
+                if (handsFreeMode && !muted && !isFinishing() && !voiceEngine.isListening()) {
+                    voiceEngine.startListening();
+                }
+            }, 250);
+            return;
+        }
+        followupUntilMs = System.currentTimeMillis() + 12000L;
+        String strippedHeard = VictorAssistantCore.stripWakePrefix(effectiveHeard);
+        if (!strippedHeard.isEmpty() && handleLocalUiVoiceCommand(strippedHeard)) {
             return;
         }
         status = "thinking";
-        subtitle = heard != null && !heard.isEmpty() ? ("🎤 " + heard) : "Executing command…";
+        subtitle = !strippedHeard.isEmpty() ? ("🎤 " + strippedHeard) : "Executing command…";
         pushStateToHud();
         new Thread(() -> {
             String spoken = reply == null ? "" : reply.trim();
@@ -443,10 +502,11 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                     spoken = actionOut;
                 }
             }
-            if (spoken.isEmpty() && heard != null && !heard.isEmpty()) {
-                spoken = VictorAssistantCore.executeNaturalCommand(this, heard);
+            if (spoken.isEmpty() && !strippedHeard.isEmpty()) {
+                spoken = VictorAssistantCore.executeNaturalCommand(this, strippedHeard);
             }
             final String finalSay = spoken;
+            followupUntilMs = System.currentTimeMillis() + 12000L;
             status = "speaking";
             subtitle = "VICTOR: " + finalSay;
             pushStateToHud();
@@ -461,6 +521,15 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         inputLevel = 0f;
         updateQuickButtons();
         pushStateToHud();
+        if (handsFreeMode && !muted && !isFinishing()) {
+            uiHandler.postDelayed(() -> {
+                if (handsFreeMode && !muted && !isFinishing()
+                        && (liveSession == null || !liveSession.isActive())
+                        && (voiceEngine == null || !voiceEngine.isListening())) {
+                    voiceEngine.startListening();
+                }
+            }, 800);
+        }
     }
 
     // VictorLiveSession.Callback (real-time full-duplex WebSocket)
@@ -1002,12 +1071,13 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 autoOn ? "Pause Auto-Manage Mobile Tasks (ON)" : "Enable Auto-Manage Mobile Tasks (OFF)",
                 "View Mobile Tasks & Auto-Reply Drafts",
                 "Run Live Automation Self-Test",
+                "MCP Servers & Plugins (JSON Import / Test)",
                 "Pair with PC VICTOR (6-Digit Security Code)",
                 "Run Network Port / HTTP Security Scan",
                 "Open Neural Architecture 3D Viewer"
         };
         new AlertDialog.Builder(this)
-                .setTitle("VICTOR v5.2 Controls")
+                .setTitle("VICTOR v5.4.0 Controls")
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
                         case 0:
@@ -1042,18 +1112,69 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                             runAutomationSelfTest();
                             break;
                         case 9:
-                            showPairPcDialog();
+                            showAndroidMcpDialog();
                             break;
                         case 10:
-                            showNetworkScanDialog();
+                            showPairPcDialog();
                             break;
                         case 11:
+                            showNetworkScanDialog();
+                            break;
+                        case 12:
                             if (webView != null) {
                                 webView.loadUrl("http://127.0.0.1:" + VictorLocalWebServer.PORT + "/memory_city.html");
                             }
                             break;
                     }
                 })
+                .show();
+    }
+
+    private void showAndroidMcpDialog() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(36, 22, 36, 12);
+
+        TextView info = new TextView(this);
+        info.setText("Local Mobile MCP Server: http://127.0.0.1:8080/mcp\n"
+                + "Protocol: JSON-RPC 2.0 (2025-03-26) · 12 native phone-control tools.\n"
+                + "Paste any portable {\"mcpServers\": {...}} JSON config below:");
+        info.setTextSize(12f);
+        info.setPadding(0, 0, 0, 10);
+        layout.addView(info);
+
+        EditText jsonInp = new EditText(this);
+        jsonInp.setText(VictorMcpForegroundService.getSavedMcpConfig(this));
+        jsonInp.setMinLines(6);
+        jsonInp.setTextSize(11.5f);
+        jsonInp.setGravity(Gravity.TOP | Gravity.START);
+        layout.addView(jsonInp);
+
+        new AlertDialog.Builder(this)
+                .setTitle("MCP Servers & Plugins")
+                .setView(layout)
+                .setPositiveButton("Save Config", (d, w) -> {
+                    String raw = jsonInp.getText().toString().trim();
+                    try {
+                        JSONObject parsed = new JSONObject(raw);
+                        if (!parsed.has("mcpServers")) {
+                            subtitle = "MCP config must include an 'mcpServers' object.";
+                        } else {
+                            VictorMcpForegroundService.saveMcpConfig(this, raw);
+                            int count = parsed.getJSONObject("mcpServers").length();
+                            subtitle = "Saved MCP config (" + count + " server(s)).";
+                        }
+                    } catch (Exception e) {
+                        subtitle = "Invalid MCP JSON: " + e.getMessage();
+                    }
+                    pushStateToHud();
+                })
+                .setNeutralButton("Test Mobile MCP", (d, w) -> {
+                    int toolCount = VictorMcpForegroundService.buildMcpToolsList().length();
+                    subtitle = "Mobile MCP online at 127.0.0.1:8080/mcp (" + toolCount + " tools ready).";
+                    pushStateToHud();
+                })
+                .setNegativeButton("Close", null)
                 .show();
     }
 

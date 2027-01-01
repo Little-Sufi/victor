@@ -55,6 +55,49 @@ public final class VictorAssistantCore {
     public static final String KEY_AI_API_KEY = "ai_api_key";
     public static final String KEY_AI_MODEL = "ai_model";
     public static final String KEY_DISCOVERED_GEMINI_MODEL = "discovered_gemini_model";
+    public static final String KEY_ALWAYS_LISTEN = "victor_always_listen";
+
+    private static final Pattern WAKE_PATTERN = Pattern.compile(
+            "^(?:hey\\s+|ok\\s+|okay\\s+|hi\\s+|hello\\s+|yo\\s+)?(?:victor|viktor|vector|vicktor)\\b[,.:!?\\s]*|\\b(?:hey|ok|okay|hi)\\s+(?:victor|viktor|vector|vicktor)\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern DIRECT_CMD_PATTERN = Pattern.compile(
+            "^(?:please\\s+)?(?:open|launch|start|close|turn\\s+on|turn\\s+off|enable|disable|toggle|switch\\s+on|switch\\s+off|"
+                    + "set\\s+(?:an?\\s+)?(?:alarm|timer|volume|brightness)|alarm|timer|remind\\s+me|call|dial|phone|sms|text|message|send|"
+                    + "search|find|play|pause|resume|stop|next|previous|skip|mute|unmute|volume|brightness|flashlight|torch|"
+                    + "wifi|wi-fi|bluetooth|dnd|do\\s+not\\s+disturb|hotspot|airplane|scroll|swipe|tap|click|type|write|press|"
+                    + "go\\s+back|go\\s+home|take\\s+(?:a\\s+)?screenshot|screenshot|read\\s+notifications|notifications|battery|"
+                    + "status|scan|lock\\s+orb|unlock\\s+orb|center\\s+orb|full\\s*screen\\s+orb|big\\s+orb|dashboard|auto\\s+summary|what\\s+time|what's\\s+the\\s+time)\\b",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Decides whether spoken input in always-on listening mode is actually directed at VICTOR
+     * (wake phrase, active follow-up conversation window, or clear direct device command)
+     * so background chatter and conversations with other people are ignored silently.
+     */
+    public static boolean shouldEngageSpokenInput(String raw, boolean inFollowupWindow) {
+        if (raw == null) {
+            return false;
+        }
+        String clean = raw.trim();
+        if (clean.length() < 2) {
+            return false;
+        }
+        if (WAKE_PATTERN.matcher(clean).find()) {
+            return true;
+        }
+        if (inFollowupWindow) {
+            return true;
+        }
+        return DIRECT_CMD_PATTERN.matcher(clean).find();
+    }
+
+    public static String stripWakePrefix(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String stripped = raw.trim().replaceFirst("^(?:hey\\s+|ok\\s+|okay\\s+|hi\\s+|hello\\s+|yo\\s+)?(?:victor|viktor|vector|vicktor)\\b[,.:!?\\s]*", "").trim();
+        return stripped.isEmpty() ? raw.trim() : stripped;
+    }
 
     private VictorAssistantCore() {
     }

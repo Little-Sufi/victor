@@ -124,11 +124,16 @@ def test_top_middle_orb_lock_and_mobile_autopilot():
 def test_v52_api_test_permissions_and_multiwindow_fixes():
     main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
     for token in (
-        "VICTOR v5.3.0",
+        "VICTOR v5.4.0",
         "VictorLiveSession",
         "onAudioTurnResult",
         "onLiveToolAction",
         "onLiveClosed",
+        "shouldEngageSpokenInput",
+        "stripWakePrefix",
+        "followupUntilMs",
+        "KEY_ALWAYS_LISTEN",
+        "showAndroidMcpDialog",
         "showApiKeyTestDialog",
         "Test Key",
         "testGeminiApiKey",
@@ -154,6 +159,7 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "gemini-4-live",
         "BidiGenerateContent",
         "execute_mobile_command",
+        "ALWAYS-ON SELECTIVE LISTENING",
         "AcousticEchoCanceler",
         "NoiseSuppressor",
         "StreamingProcessor",
@@ -165,9 +171,26 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
     ):
         assert token in live, f"Missing {token} in VictorLiveSession.java"
 
+    mcp = (JAVA_DIR / "VictorMcpForegroundService.java").read_text(encoding="utf-8")
+    for token in (
+        "handleMcpJsonRpc",
+        "2025-03-26",
+        "tools/list",
+        "tools/call",
+        "buildMcpToolsList",
+        "mobile_command",
+        "mobile_ui_tree",
+        "mobile_tap",
+        "mobile_global_action",
+        "saveMcpConfig",
+    ):
+        assert token in mcp, f"Missing {token} in VictorMcpForegroundService.java"
+
     core = (JAVA_DIR / "VictorAssistantCore.java").read_text(encoding="utf-8")
     for token in (
         "openSettingsSafe",
+        "shouldEngageSpokenInput",
+        "stripWakePrefix",
         "testGeminiApiKey",
         "discoverGeminiModels",
         "buildGeminiCandidates",
@@ -194,9 +217,7 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "normalizeQuietPcm16",
         "StreamingProcessor",
         "alpha-leader delivery",
-        "cold metallic baritone",
-        "clipped tactical phrasing",
-        "British butler-like",
+        "1.06f",
     ):
         assert token in dsp, f"Missing {token} in VictorAudioDsp.java"
 
@@ -211,6 +232,7 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "normalizeQuietPcm16",
         "executeAudioTurnSingleCall",
         "singleCallGeminiAudio",
+        "directed",
         "firstSpeechByte",
         "noiseFloor * 0.94f",
         "markGeminiModelOverloaded",
@@ -229,7 +251,15 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
     ):
         assert token in voice, f"Missing {token} in VictorVoiceEngine.java"
     assert "gemini-2.0-flash" not in voice
-    assert "END_SILENCE_MS = 500L" in voice
+    assert "END_SILENCE_MS = 450L" in voice
+
+    pc_live = (ROOT / "core" / "gemini_live.py").read_text(encoding="utf-8")
+    assert 'api_version="v1beta"' in pc_live
+    assert '"gemini-live-1"' in pc_live
+    assert "ALWAYS-ON SELECTIVE LISTENING" in pc_live
+
+    pc_mcp = (ROOT / "core" / "mcp_hub.py").read_text(encoding="utf-8")
+    assert "PRESET_MCP_SERVERS" in pc_mcp and "import_mcp_json" in pc_mcp and "export_mcp_json" in pc_mcp
 
     audit_py = (ROOT / "core" / "audit.py").read_text(encoding="utf-8")
     sec_py = (ROOT / "core" / "security_posture.py").read_text(encoding="utf-8")

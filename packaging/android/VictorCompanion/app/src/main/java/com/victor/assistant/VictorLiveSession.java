@@ -44,14 +44,14 @@ import javax.net.ssl.SSLSocketFactory;
 public final class VictorLiveSession {
     public static final int INPUT_SAMPLE_RATE = 16000;
     public static final int OUTPUT_SAMPLE_RATE = 24000;
-    // 80 ms chunks @ 16 kHz mono PCM16 = 1280 samples = 2560 bytes.
-    private static final int CHUNK_SAMPLES = 1280;
+    // 40 ms chunks @ 16 kHz mono PCM16 = 640 samples = 1280 bytes (ultra-responsive live streaming).
+    private static final int CHUNK_SAMPLES = 640;
     private static final int CHUNK_BYTES = CHUNK_SAMPLES * 2;
     private static final String WS_HOST = "generativelanguage.googleapis.com";
     private static final String WS_PATH_BASE =
             "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
     private static final String[] LIVE_MODELS = new String[]{"gemini-live-1", "gemini-4-live"};
-    private static final long IDLE_AUTO_CLOSE_MS = 18000L;
+    private static final long IDLE_AUTO_CLOSE_MS = 90000L;
     private static final long SETUP_TIMEOUT_MS = 4500L;
     private static final SecureRandom RNG = new SecureRandom();
 
@@ -308,9 +308,12 @@ public final class VictorLiveSession {
     private void sendSetupMessage(String model) throws Exception {
         String tel = VictorAssistantCore.getTelemetry(appContext).toString();
         String systemText = "You are VICTOR (Virtual Intelligence Created to Outsmart Reality), a real-time robotic autonomous AI Assistant running natively on Android. "
-                + "Address the user concisely as Sir. Speak fast, crisp, and direct — usually 1 short sentence. "
+                + "Address the user concisely as Sir. Respond IMMEDIATELY in under 2 seconds with a brisk, crisp, natural pace — usually 1 short sentence, no slow dragging. "
                 + (activeStyle.isEmpty() ? "" : ("Vocal direction: " + activeStyle + ". "))
-                + "IMPORTANT: Whenever the user asks to perform ANY device action (open an app, search inside an app, toggle flashlight/wifi/bluetooth/DND/volume/brightness, call, SMS, alarm, timer, click/type on screen, screenshot, web search, security scan, or PC bridge command), "
+                + "ALWAYS-ON SELECTIVE LISTENING (CRITICAL): You listen continuously, but the user may be speaking to someone else nearby or playing audio. "
+                + "ONLY speak or call a tool when: (1) the user says 'Hey Victor', 'Victor', or 'OK Victor', (2) the user is clearly continuing the active conversation with you, or (3) the user gives a direct phone/assistant command aimed at you. "
+                + "If the speech is clearly directed at someone else or is background chatter, STAY COMPLETELY SILENT — output no audio and call no tools. "
+                + "ONE-COMMAND AUTOMATION: Whenever the user asks to perform ANY device action (open an app, search inside an app, toggle flashlight/wifi/bluetooth/DND/volume/brightness, call, SMS, alarm, timer, click/type on screen, screenshot, web search, security scan, or PC bridge command), "
                 + "call execute_mobile_command IMMEDIATELY while speaking a brief confirmation. Never pretend an action succeeded without calling the tool first. "
                 + "Verified telemetry: " + tel;
 

@@ -134,11 +134,11 @@ class VictorLiveAgent:
         if not self.api_key:
             print("[Warning] GEMINI_API_KEY not found in environment!")
             
-        self.client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(api_version="v1alpha")) if initialize_client else None
+        self.client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(api_version="v1beta")) if initialize_client else None
         self.session = None
         self.session_handle = None
-        # Model candidate pool: gemini-3.1-flash-live-preview is Google's active BidiGenerateContent live endpoint
-        DEFAULT_LIVE_MODELS = ["gemini-3.1-flash-live-preview", "gemini-2.0-flash-exp", "gemini-2.5-flash"]
+        # Model candidate pool: gemini-live-1 is Google's active production BidiGenerateContent live endpoint
+        DEFAULT_LIVE_MODELS = ["gemini-live-1", "gemini-4-live", "gemini-3.8-live"]
         custom_model = os.getenv("GEMINI_LIVE_MODEL", "").strip()
         if custom_model:
             self._live_model_pool = [custom_model] + [m for m in DEFAULT_LIVE_MODELS if m != custom_model]
@@ -157,15 +157,14 @@ class VictorLiveAgent:
         self.is_voice_muted = False
         self._last_opened_media: dict[str, Any] | None = None
 
-        # --- Hibernation / sleep gate -------------------------------------
-        # While hibernating, every model turn is suppressed: VICTOR neither
-        # speaks nor runs tools in response to ordinary speech.  The only
-        # things that bring him online are the wake phrase ("victor wake up")
-        # heard in the live input transcription, a typed wake command, an
-        # explicit wakeUp(), or a timed sleep expiring.  A non-empty
-        # ``sleep_until`` (monotonic seconds) makes hibernation auto-wake.
+        # --- Hibernation / sleep & directed-speech gate -------------------
+        # While always active, VICTOR listens continuously but stays silent on
+        # side conversations unless addressed as "Hey Victor" / "Victor", given
+        # a direct command, or within the 12s follow-up window after replying.
         self.is_hibernating = False
-        self.wake_phrase = os.getenv("VICTOR_WAKE_PHRASE", "victor wake up").strip().lower() or "victor wake up"
+        self.wake_phrase = os.getenv("VICTOR_WAKE_PHRASE", "hey victor").strip().lower() or "hey victor"
+        self.directed_speech_only = os.getenv("VICTOR_DIRECTED_ONLY", "1").strip() != "0"
+        self._directed_followup_until = 0.0
         self._sleep_until: float | None = None
         self._hibernate_defer = False
         self._hibernate_timer: threading.Timer | None = None
@@ -6487,10 +6486,15 @@ class VictorLiveAgent:
             "## PRIMARY DEFAULT VOICE & IDENTITY: OPTIMUS PRIME\n"
             "- Default vocal profile is OPTIMUS PRIME ('Charon' with stateful metallic bass DSP).\n"
             "- Enable `voice_and_fun` group if Sir asks to switch voice personas, mimic characters, tell stories/jokes, sing, rap, calculate math, or play trivia.\n\n"
-            "## SPEECH & PACING GUIDELINES:\n"
+            "## ALWAYS-ON SELECTIVE LISTENING (CRITICAL):\n"
+            "- You are ALWAYS listening, but Sir may be talking to someone else in the room or playing media.\n"
+            "- ONLY respond or execute tools when: (a) Sir says 'Hey Victor', 'Victor', or 'OK Victor', (b) Sir is clearly continuing an active conversation with you, or (c) Sir gives a direct computer/assistant command aimed at you.\n"
+            "- If the speech is clearly directed at someone else or is background chatter, STAY COMPLETELY SILENT — do NOT interrupt and do NOT call any tools.\n\n"
+            "## SPEECH & PACING GUIDELINES (UNDER 2 SECONDS):\n"
             "- Speak strictly in English ('en') unless Sir asks for another language.\n"
-            "- For routine actions: keep replies sharp and concise (1 to 2 sentences).\n"
-            "- If a choice is ambiguous, ask one short clarifying question (Dot style). If an action awaits approval, briefly tell Sir what permission is requested. Otherwise conclude cleanly with the verified status.\n"
+            "- Deliver responses IMMEDIATELY with a brisk, snappy, confident natural pace — no slow dragging or dramatic pauses.\n"
+            "- For routine actions: keep replies sharp and concise (1 short sentence), and act immediately on one-command multi-step automations.\n"
+            "- If a choice is ambiguous, ask one short clarifying question. If an action awaits approval, briefly tell Sir what permission is requested. Otherwise conclude cleanly with the verified status.\n"
             "- Never read internal tool names aloud."
         )
 

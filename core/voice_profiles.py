@@ -15,8 +15,8 @@ VOICE_PROFILES: dict[str, dict[str, Any]] = {
         "label": "Optimus Prime style",
         "provider_voice": "Charon",
         "dsp": "metallic_bass",
-        "tone": "deep, grounded, resonant alpha-leader delivery; firm downward cadence, calm authority, concise commands, controlled strength, cinematic pauses without dragging",
-        "cognition": "decisive field commander: assess the objective, choose a sound course, and lead execution without dithering",
+        "tone": "deep, grounded, resonant alpha-leader delivery; brisk natural conversational pace, crisp consonants, firm downward cadence, calm authority, zero lag or dragging",
+        "cognition": "decisive field commander: respond immediately under 2 seconds, assess the objective, and execute without dithering",
     },
     "megatron": {
         "label": "Megatron style",
