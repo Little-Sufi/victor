@@ -1,142 +1,120 @@
-# VICTOR Setup Guide — Cross-Platform Installation
+# VICTOR Setup Guide — Desktop & Android Installation
 
-**Creator: [Little-Sufi](https://github.com/Little-Sufi)**  
-**VICTOR: Virtual Intelligence Created To Outsmart Reality**
+**Creator:** [Little-Sufi](https://github.com/Little-Sufi)  
+**Project:** **VICTOR** (*Virtual Intelligence Created to Outsmart Reality*)  
+**Latest Release:** `v5.1.0`
 
-This guide provides complete, step-by-step instructions to configure, install, and execute VICTOR on **Windows 10/11** and **Linux (Ubuntu, Debian, Fedora, Arch)**.
-
----
-
-## 📋 System Requirements
-
-- **Python**: 3.10 to 3.13
-- **Node.js**: v18.0.0 or newer
-- **Microphone & Audio Output**: Any working microphone and speakers/headphones
-- **Webcam**: Standard USB or integrated webcam (for live video vision)
-- **API Key**: Free Gemini API Key from [Google AI Studio](https://aistudio.google.com/app/apikey)
+Complete setup instructions for **Windows 10/11**, **Linux**, **macOS**, and **Android 8.0+**.
 
 ---
 
-## 🪟 Windows Setup Guide (One-Click)
+## 📋 Desktop Requirements
 
-### Step 1: Clone the Repository
-Open PowerShell or Windows Terminal:
+* **Python:** 3.10 – 3.13
+* **Node.js:** v18+ (v22 recommended)
+* **Audio:** Microphone and speakers/headphones (optional webcam for live vision)
+* **AI Provider:** Gemini API key ([Google AI Studio](https://aistudio.google.com/app/apikey)), OpenAI/Groq/OpenRouter key, or local/LAN **Ollama**
+
+---
+
+## 🪟 Windows Setup (10 / 11)
+
 ```powershell
 git clone https://github.com/Little-Sufi/victor.git
 cd victor
-```
-
-### Step 2: Run the Automated Installer
-Execute the included Windows installer script:
-```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
-This script automatically:
-1. Detects Python 3.10+ and Node.js.
-2. Creates the Python virtual environment (`.venv`).
-3. Installs all Python dependencies from `requirements.txt`.
-4. Installs Node.js IPC automation dependencies from `package.json`.
-5. Creates `.env` from `.env.example`.
 
-### Step 3: Configure Your API Key
-Open `.env` in Notepad:
+Edit `.env` (or save your key directly inside the Dashboard Settings tab, written with restricted file permissions):
+
 ```env
 GEMINI_API_KEY=your_gemini_api_key_here
 VICTOR_VOICE=Charon
 ```
 
-### Step 4: Start VICTOR
-Double-click `start.bat` or run:
-```powershell
-.\start.bat
-```
+Launch with `.\start.bat`.
 
 ---
 
-## 🐧 Linux Setup Guide (Ubuntu / Debian / Fedora / Arch)
+## 🐧 Linux Setup (Ubuntu / Debian / Fedora / Arch)
 
-### Step 1: Clone and Run the Linux Installer
 ```bash
 git clone https://github.com/Little-Sufi/victor.git
 cd victor
 chmod +x install.sh
 ./install.sh
-```
-
-The `install.sh` script installs all required audio drivers (`portaudio19-dev`, `libasound2-dev`), screen capture tools (`ffmpeg`, `xclip`, `wmctrl`), creates the `.venv` virtual environment, installs Python and Node.js requirements, and generates `.env`.
-
-### Step 2: Configure Your API Key
-```bash
-nano .env
-```
-Add your `GEMINI_API_KEY`.
-
-### Step 3: Audio Group Permissions
-Ensure your user account can access audio hardware:
-```bash
-sudo usermod -aG audio $USER
-```
-*(Log out and back in if this is the first time adding yourself to the audio group).*
-
-### Step 4: Start VICTOR
-```bash
+cp .env.example .env
+# Add GEMINI_API_KEY or configure Ollama in .env
 ./.venv/bin/python main.py
 ```
 
----
+Ensure your user belongs to the `audio` group if microphone capture is silent:
 
-## 🧠 Multi-Provider Configuration (Tier 1 -> Tier 2 -> Tier 3)
-
-VICTOR automatically prioritizes providers without conflicts:
-
-### Tier 1: Google Gemini Live API (Primary & Recommended)
-Provides live streaming bidirectional audio and real-time vision:
-```env
-GEMINI_API_KEY=your_gemini_api_key_here
-VICTOR_VOICE=Charon
+```bash
+sudo usermod -aG audio "$USER"
 ```
 
-### Tier 2: OpenAI ChatGPT (Secondary Fallback)
-Used if `GEMINI_API_KEY` is not set or if `VICTOR_PROVIDER=openai`:
-```env
-OPENAI_API_KEY=your_openai_api_key_here
-OPENAI_MODEL=gpt-4o
+---
+
+## 🍎 macOS Setup
+
+```bash
+git clone https://github.com/Little-Sufi/victor.git
+cd victor
+chmod +x packaging/macos/build_macos.sh
+./packaging/macos/build_macos.sh
 ```
 
-### Tier 3: Local Ollama (100% Offline & Private)
-Used if no external API keys are configured:
-1. Install Ollama from [ollama.com](https://ollama.com).
-2. Pull your desired model:
-   ```bash
-   ollama pull qwen2.5-coder:7b
-   ollama pull deepseek-r1:7b
-   ```
-3. Configure `.env`:
-   ```env
-   OLLAMA_HOST=http://localhost:11434
-   OLLAMA_MODEL=qwen2.5-coder:7b
-   ```
+Grant **Microphone**, **Accessibility**, and **Screen Recording** permissions in macOS System Settings when prompted so voice, UI grounding, and screen vision operate normally.
 
 ---
 
-## 🎙️ Character Voice Profiles & Audio DSP
+## 📱 Android Companion Setup (`v5.1.0`, `versionCode 6`)
 
-You can command VICTOR by voice to switch character personas anytime:
-- *"Switch to Optimus Prime"* — Heroic Autobot leader cadence.
-- *"Switch to Megatron"* — Menacing Decepticon metallic baritone.
-- *"Switch to Ultron"* — Cold, philosophical robotic cadence.
-- *"Switch to Victor"* — British witty butler AI.
-- *"Switch to Batman"* — Deep whispered baritone.
+### Option A: Install the Signed APK
+Download `victor-assistant.apk` from [GitHub Releases](https://github.com/Little-Sufi/victor/releases/tag/v5.1.0) and install it on Android 8.0+.  
+*(If upgrading from `v5.0.0`, uninstall the old APK once first because `v5.1.0` uses a new signing keystore.)*
 
-Persistent settings are stored in `config/victor_settings.json` and persist across restarts.
+### Option B: Build & Sign from Source
+Requires Android SDK (`platforms/android-35`, `build-tools/35.0.0`), JDK 17, Python 3 + Pillow, and `zip`:
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+export VICTOR_KEYSTORE_PASSWORD="choose-a-strong-password"
+./packaging/android/build_apk.sh
+# Output: dist/android/victor-assistant.apk (signed with v2 + v3 schemes)
+```
+
+*(Never hardcode or commit `VICTOR_KEYSTORE_PASSWORD` or `.keystore` files. For CI auto-signing, store it in GitHub → Settings → Secrets and variables → Actions.)*
+
+### First-Launch Android Setup Checklist
+1. Open **SETUP → Configure AI Provider** and add a **Gemini**, **Groq**, or **OpenAI** key (or LAN **Ollama** URL for text chat). Gemini/Groq/OpenAI also power VICTOR's in-app `AudioRecord` voice transcription — **no Google voice search popup is ever launched**.
+2. Open **SETUP → System Access Checklist** and toggle the switches you want:
+   * **Display over other apps** — enables the animated **Top-Middle Wave & Orb Capsule** with inline dropdown (`VOICE`, `FULL ORB`, `DASH`, `LOCK / UNLOCK`, `CENTER`, `AUTO ON / OFF`, `HIDE`).
+   * **Accessibility (VICTOR System Automation)** — enables cross-app taps, long-press, typing, Enter, swipes, screen reading, split screen, and `open <app> and search/type` macros.
+   * **Notification Listener** — enables real-time notification auto-triage, OTP/2FA protection, prompt-injection quarantine, and auto-generated reply drafts.
+   * **Do Not Disturb & Modify System Settings** — enables direct DND, ringer modes, and screen brightness percentage control.
+   * **Unrestricted Background (Battery Optimization)** — prevents Android from killing the Top-Middle Orb or Autonomous Mobile Task Manager.
+   * **Default Digital Assistant** — launches VICTOR on assistant gestures instead of Google.
+3. Optional: pair with desktop VICTOR via **SETUP → Pair with PC VICTOR** using your PC's 6-digit pairing code.
 
 ---
 
-## ❓ Troubleshooting
+## 🧩 MCP Servers & 38 Built-In Plugins
 
-1. **Microphone is silent**:
-   Verify your default recording device in Windows Sound Settings or Linux PulseAudio/PipeWire.
-2. **Audio device switching**:
-   Say *"Switch audio output to headphones"* or *"Switch audio output to speakers"*.
-3. **API Key errors**:
-   Verify your key in `.env`. Ensure there are no surrounding quotes or trailing spaces.
+Open the **Plugins** button in the desktop Mini Orb pill or Dashboard to:
+* Enable/disable any of the **38 built-in plugins** or add custom plugins.
+* Set per-plugin response policy (`draft` / `auto_safe` / etc.) — prompt-injection attempts are quarantined automatically.
+* Install from **8 MCP preset templates** or configure custom stdio/HTTP MCP servers.
+
+---
+
+## 🎙️ Voice Personas & Local DSP
+
+VICTOR uses supported provider voices (`Charon` / `Fenrir`) with speech direction and local real-time DSP (`metallic_bass`, `deep_bass`, `radio`), not custom proprietary recordings:
+* `"Switch voice to Optimus Prime"` (`Charon` + `metallic_bass`, default)
+* `"Switch voice to Megatron"` (`Fenrir` + `metallic_bass`)
+* `"Switch voice to Ultron"` (`Fenrir` + `radio`)
+* `"Switch voice to Victor"` (`Fenrir` + `none`)
+
+Offline desktop fallbacks: Kokoro-82M (`KOKORO_MODEL`), Piper ONNX (`PIPER_MODEL`), Windows SAPI, macOS `say`, and Linux `spd-say`/`espeak-ng`.

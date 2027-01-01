@@ -1,19 +1,16 @@
 # 🛡️ Trusted Autonomy & Safety Boundaries
 
-VICTOR runs in trusted execution mode for routine desktop work. It can use the
-keyboard, mouse, camera, gesture system, shell, process tools, background jobs,
-research, and scheduler without repeating approval prompts. Every permission
-category defaults to `allow`, and research/query tools apply no content
-filtering.
+VICTOR runs in **operational autonomy mode** (`trusted_execution: true` in `config/permissions.json`) so everyday work executes rapidly without nagging approval prompts:
 
-The only remaining guard is the operating-system protection layer in
-`core/safety.py`. VICTOR blocks:
+* **Auto-allowed (`"allow"`):** `desktop_control`, `shell_command`, `filesystem_write`, `process_control`, `package_install`, `code_modification`, and routine media/file automation.
+* **Approval-gated (`"ask"`):** `security_audit`, `financial_execution`, and `comms_send` (high-level security audits, money/billing actions, and outbound messages/emails require review or draft approval).
 
-- Windows, System32, Program Files, ProgramData, Boot, and equivalent protected roots
-- Critical processes such as `lsass.exe`, `csrss.exe`, `wininit.exe`, and `services.exe`
-- Arbitrary delete/remove/format commands
-- Shutdown, reboot, disk-partition, boot-configuration, and registry-delete commands
+Two defensive layers remain active at all times:
 
-The assistant may act proactively through monitoring and scheduled tools when
-`autonomy_enabled` is true. Actions and safety blocks are written to
-`data/audit.jsonl`.
+1. **Hard OS safety layer (`core/safety.py`):** Blocks destructive shell commands, protected OS roots (`Windows`, `System32`, `/etc`, etc.), critical processes, shutdown/reboot, and disk-partition/registry deletes.
+2. **Two-Tier Safeguard & Injection Shield (`core/safeguards.py` & `VictorMobileAutopilot`):**
+   * Detects and blocks secret/API-key exfiltration and `curl | bash` style supply-chain chains.
+   * Quarantines prompt-injection phrases in external emails, webhooks, plugin events, and Android notifications.
+   * On Android, protects **OTP / 2FA verification codes** from auto-drafting or PC syncing.
+
+Actions, drafts, and safety decisions are logged to `data/audit.jsonl` on desktop and in `victor_vault.db` on Android.

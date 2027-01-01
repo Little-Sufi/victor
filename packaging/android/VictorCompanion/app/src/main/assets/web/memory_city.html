@@ -50,11 +50,12 @@ footer { margin-top:42px; padding-top:18px; border-top:1px solid var(--border); 
     </nav>
 
     <section class="hero">
-      <span class="pill">OFFLINE + CLOUD · CYBERSECURITY OPS · SKILL FORGE · 3D SECOND BRAIN</span>
+      <span class="pill">v5.1.0 · DESKTOP &amp; ANDROID · 38 PLUGINS + MCP · LOCAL DSP VOICE</span>
       <h1>VICTOR — Virtual Intelligence Created to Outsmart Reality</h1>
-      <p class="lead">Multi-tier autonomous AI companion, OS operator, and cybersecurity assistant featuring Tier 1 Gemini Live bidirectional audio/vision, Tier 2 OpenAI fallback, Tier 3 multi-turn offline Ollama tool execution, Kokoro-82M &amp; Piper neural TTS, faster-whisper local STT, SkillForge hot-reloading, and authorized CyberOps tooling.</p>
+      <p class="lead">Cross-platform autonomous AI companion for Windows, Linux, macOS, and Android — featuring Tier 1 Gemini Live bidirectional audio/vision, Tier 2 OpenAI/Groq/OpenRouter, Tier 3 offline Ollama multi-turn tool execution, a 3-mode Arc-Aurora Orb desktop shell, an animated top-middle Android wave/orb with zero Google voice popups, 38 built-in plugins + 8 MCP presets, and two-tier safety enforcement.</p>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/Little-Sufi/victor">Explore Source on GitHub</a>
+        <a class="btn primary" href="https://github.com/Little-Sufi/victor/releases/tag/v5.1.0">Download v5.1.0 Release</a>
+        <a class="btn" href="https://github.com/Little-Sufi/victor">Explore Source on GitHub</a>
         <button class="btn" onclick="resetCityCamera()">Reset 3D Memory City</button>
       </div>
     </section>
@@ -62,14 +63,14 @@ footer { margin-top:42px; padding-top:18px; border-top:1px solid var(--border); 
     <div class="city-wrap">
       <div class="city-head">
         <div>
-          <h3>3D Neural Memory City &amp; CyberOps Graph</h3>
-          <span style="font-size:.82rem;color:var(--muted);">Interactive spatial map of VICTOR's subsystems, semantic memory clusters, SkillForge plugins, and CyberOps modules (drag to rotate, click filter below)</span>
+          <h3>3D Neural Memory City &amp; Platform Graph</h3>
+          <span style="font-size:.82rem;color:var(--muted);">Interactive spatial map of VICTOR's subsystems, semantic memory clusters, Android companion, plugins/MCP hub, and CyberOps modules (drag to rotate, click filter below)</span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn" onclick="filterCity('all')">All Clusters</button>
-          <button class="btn" onclick="filterCity('cyberops')">CyberOps</button>
-          <button class="btn" onclick="filterCity('speech')">Voice (Kokoro/Whisper)</button>
-          <button class="btn" onclick="filterCity('memory')">Second Brain / Vault</button>
+          <button class="btn" onclick="filterCity('cyberops')">CyberOps &amp; Safety</button>
+          <button class="btn" onclick="filterCity('speech')">Voice &amp; Android</button>
+          <button class="btn" onclick="filterCity('memory')">Autonomy &amp; MCP</button>
         </div>
       </div>
       <canvas id="cityCanvas" width="1100" height="430"></canvas>
@@ -78,60 +79,74 @@ footer { margin-top:42px; padding-top:18px; border-top:1px solid var(--border); 
 
     <div class="grid">
       <div class="card">
+        <span class="tag">DESKTOP · 3-MODE ARC-AURORA UI</span>
+        <h3>Mini Orb, Big Orb Studio &amp; Dashboard</h3>
+        <p><code>interface/web/</code> provides a floating Mini Orb pill with dropdown controls, a dedicated <code>244×244</code> Big Orb Studio, and a Full Dashboard with Always-on-Top/Hide switches, theme sync, and secure <code>0600</code> API key storage.</p>
+      </div>
+      <div class="card">
+        <span class="tag">ANDROID · v5.1.0 COMPANION</span>
+        <h3>Top-Middle Orb &amp; In-App Voice</h3>
+        <p><code>VictorOverlayService</code> floats an animated wave/orb at top-middle with inline options, position lock, and Full-Screen Orb mode. <code>VictorVoiceEngine</code> uses direct <code>AudioRecord</code> + local <code>VictorAudioDsp</code> — zero Google voice search popups.</p>
+      </div>
+      <div class="card">
+        <span class="tag">ECOSYSTEM · 38 PLUGINS + MCP HUB</span>
+        <h3>Auto-Response &amp; Workflow Memory</h3>
+        <p><code>core/plugin_manager.py</code> bundles 38 app plugins, 8 MCP presets, and an injection-quarantining auto-responder. <code>core/victor_autopilot.py</code> and <code>core/workflow_memory.py</code> automate triage and deterministic replay.</p>
+      </div>
+      <div class="card">
+        <span class="tag">SECURITY · TWO-TIER SAFEGUARD</span>
+        <h3>Operational Autonomy + Hard Guards</h3>
+        <p><code>core/cyber_ops.py</code> and <code>core/safeguards.py</code> pair authorized recon/VAPT tooling with strict OS/exfiltration blocks and approval gates for security audits, financial execution, and outbound sends.</p>
+      </div>
+      <div class="card">
         <span class="tag">CORE · OFFLINE AGENTIC BRAIN</span>
         <h3>Multi-Turn Ollama Tool Loop</h3>
         <p><code>core/ollama_agent.py</code> executes multi-step <code>/api/chat</code> tool-calling (native JSON + XML fallback) across auto-discovered local models for zero-fee offline operation.</p>
       </div>
       <div class="card">
-        <span class="tag">SECURITY · RED &amp; BLUE OPS</span>
-        <h3>CyberOps &amp; MCP Security Server</h3>
-        <p><code>core/cyber_ops.py</code> provides DNS/TLS recon, TCP port/banner scanning, HTTP security header &amp; CORS audits, baseline-verified exposure probing, JWT/hash crypto tools, native <code>nmap/nuclei/sqlmap/gobuster</code> runners, and Markdown VAPT reporting.</p>
-      </div>
-      <div class="card">
-        <span class="tag">SPEECH · ZERO-CLOUD AUDIO</span>
+        <span class="tag">SPEECH · LOCAL DSP &amp; TTS</span>
         <h3>Kokoro-82M + Whisper + Piper</h3>
-        <p><code>core/speech.py</code> and <code>core/audio_input.py</code> pair <code>faster-whisper</code> VAD transcription with Kokoro-82M neural TTS, Piper ONNX, and Windows SAPI sentence streaming.</p>
-      </div>
-      <div class="card">
-        <span class="tag">AUTONOMY · SELF-EVOLVING</span>
-        <h3>SkillForge + 3D Semantic Memory</h3>
-        <p><code>core/skill_forge.py</code> AST-validates and hot-loads VICTOR-authored skills at runtime, while <code>core/memory_store.py</code> indexes Obsidian Markdown vaults with local Ollama <code>nomic-embed-text</code> embeddings.</p>
+        <p><code>core/speech.py</code> and <code>core/live/audio_pipeline.py</code> combine provider voices with <code>StatefulAudioDSP</code> (<code>metallic_bass</code>, <code>radio</code>, <code>deep_bass</code>), <code>faster-whisper</code> VAD STT, Kokoro-82M, Piper ONNX, and SAPI.</p>
       </div>
     </div>
 
-<pre># Quick Start Offline Powerhouse CLI:
+<pre># Quick Start (Desktop):
 python3 main.py --provider ollama
 
 # Run Authorized Security MCP Server:
-python3 -m core.mcp_servers.security_posture_server</pre>
+python3 -m core.mcp_servers.security_posture_server
+
+# Build &amp; Sign Android Companion APK (v5.1.0):
+export VICTOR_KEYSTORE_PASSWORD="your-strong-password"
+./packaging/android/build_apk.sh</pre>
 
     <footer>
       <span>Maintained by Amar Sufiyan KC (@Little-Sufi)</span>
-      <span>VICTOR — Virtual Intelligence Created to Outsmart Reality</span>
+      <span>VICTOR v5.1.0 — Virtual Intelligence Created to Outsmart Reality</span>
     </footer>
   </div>
 
 <script>
 const NODES = [
-  { id:"core", label:"VICTOR Core", cat:"memory", x:0, y:8, z:0, color:"#22d3ee", size:10 },
+  { id:"core", label:"VICTOR Core v5.1", cat:"memory", x:0, y:8, z:0, color:"#22d3ee", size:10 },
   { id:"ollama", label:"Ollama Agent Loop", cat:"memory", x:-14, y:4, z:8, color:"#34d399", size:8 },
-  { id:"obsidian", label:"Obsidian Vault Indexer", cat:"memory", x:-18, y:10, z:-6, color:"#34d399", size:7 },
-  { id:"nomic", label:"nomic-embed Vectors", cat:"memory", x:-10, y:-4, z:-12, color:"#34d399", size:7 },
+  { id:"obsidian", label:"Plugins Hub (38)", cat:"memory", x:-18, y:10, z:-6, color:"#34d399", size:8 },
+  { id:"nomic", label:"Autopilot & Workflows", cat:"memory", x:-10, y:-4, z:-12, color:"#34d399", size:7 },
   { id:"recon", label:"CyberRecon DNS/TLS", cat:"cyberops", x:16, y:9, z:6, color:"#f43f5e", size:8 },
   { id:"ports", label:"TCP Port & Banner Scan", cat:"cyberops", x:20, y:2, z:-5, color:"#f43f5e", size:8 },
-  { id:"http", label:"HTTP Header & CORS Audit", cat:"cyberops", x:12, y:-5, z:12, color:"#fb7185", size:7 },
-  { id:"probe", label:"Soft-404 Exposure Probe", cat:"cyberops", x:18, y:12, z:-12, color:"#fb7185", size:7 },
+  { id:"http", label:"Two-Tier Safeguard", cat:"cyberops", x:12, y:-5, z:12, color:"#fb7185", size:8 },
+  { id:"probe", label:"OTP & Injection Shield", cat:"cyberops", x:18, y:12, z:-12, color:"#fb7185", size:7 },
   { id:"vapt", label:"VAPT Markdown Reports", cat:"cyberops", x:10, y:11, z:14, color:"#fda4af", size:6 },
-  { id:"whisper", label:"faster-whisper VAD STT", cat:"speech", x:-4, y:14, z:16, color:"#a78bfa", size:8 },
-  { id:"kokoro", label:"Kokoro-82M Neural TTS", cat:"speech", x:4, y:15, z:15, color:"#c084fc", size:8 },
-  { id:"piper", label:"Piper ONNX / SAPI", cat:"speech", x:0, y:18, z:10, color:"#c084fc", size:6 },
-  { id:"forge", label:"SkillForge Hot-Loader", cat:"memory", x:-12, y:14, z:2, color:"#fbbf24", size:8 },
-  { id:"mcp", label:"MCP Security Server", cat:"cyberops", x:8, y:-7, z:-14, color:"#f43f5e", size:7 }
+  { id:"whisper", label:"Android Top-Middle Orb", cat:"speech", x:-4, y:14, z:16, color:"#10b981", size:9 },
+  { id:"kokoro", label:"AudioRecord + Local DSP", cat:"speech", x:4, y:15, z:15, color:"#38bdf8", size:8 },
+  { id:"piper", label:"Kokoro / Piper / Whisper", cat:"speech", x:0, y:18, z:10, color:"#7dd3fc", size:7 },
+  { id:"forge", label:"SkillForge (6 Playbooks)", cat:"memory", x:-12, y:14, z:2, color:"#fbbf24", size:8 },
+  { id:"mcp", label:"MCP Hub (8 Presets)", cat:"memory", x:8, y:-7, z:-14, color:"#22d3ee", size:8 }
 ];
 const EDGES = [
   ["core","ollama"],["core","recon"],["core","whisper"],["core","kokoro"],["core","forge"],["core","mcp"],
   ["ollama","obsidian"],["obsidian","nomic"],["recon","ports"],["ports","http"],["http","probe"],["probe","vapt"],
-  ["whisper","kokoro"],["kokoro","piper"],["forge","recon"],["mcp","recon"]
+  ["whisper","kokoro"],["kokoro","piper"],["forge","recon"],["mcp","obsidian"],["http","core"]
 ];
 
 let rotY = 0.4, rotX = 0.25, dragging = false, lastX = 0, lastY = 0, activeFilter = "all";

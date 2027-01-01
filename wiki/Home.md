@@ -1,34 +1,32 @@
-# 🤖 Welcome to the VICTOR Wiki
+# VICTOR Wiki
 
-Welcome to the official documentation for **VICTOR** (Virtual Intelligence Created To Outsmart Reality) — an autonomous AI companion and tactical host operating system operator created by **[Little-Sufi](https://github.com/Little-Sufi)**.
+Welcome to the official documentation for **VICTOR** (*Virtual Intelligence Created to Outsmart Reality*) — a cross-platform autonomous AI companion for **Windows, Linux, macOS, and Android**, created by **[Little-Sufi](https://github.com/Little-Sufi)**.
 
 ---
 
-## 📑 Wiki Directory
+## Documentation Directory
 
 | Section | Description |
 | :--- | :--- |
-| **[Architecture & Multi-Tier AI](Architecture-and-Multi-Tier-AI.md)** | Deep-dive into VICTOR's 3-Tier AI architecture (Gemini Live API, OpenAI ChatGPT, and local Ollama) with zero-collision fallbacks. |
-| **[Voice Engine & DSP Audio](Voice-Engine-and-DSP-Audio.md)** | Hardware comb-filter DSP, Optimus Prime default profile, character mimicry, and 24,000Hz PCM streaming. |
-| **[Vision & Screen Recon](Vision-and-Screen-Recon.md)** | Continuous real-time video vision via webcam and desktop screen capture. |
-| **[Host Automation & Gaming](Host-Automation-and-Gaming.md)** | Keyboard/mouse control, gaming macro combos (`execute_game_macro`), and long-running background tasks. |
-| **[Configuration & Environment](Configuration-and-Environment.md)** | Setup guide for `.env`, `config/victor_settings.json`, and API keys. |
-| **[Troubleshooting & FAQ](Troubleshooting-and-FAQ.md)** | Audio device configuration, latency tuning, and provider fallback debugging. |
-| **[Trusted Autonomy & Safety](Trusted-Autonomy-and-Safety.md)** | Full desktop execution mode and protected system boundaries. |
+| **[Architecture & Multi-Tier AI](Architecture-and-Multi-Tier-AI.md)** | Tier 1 (Gemini Live API), Tier 2 (OpenAI/Groq/OpenRouter), Tier 3 (Ollama local), plus the `core/live/*` real-time engine. |
+| **[Voice Engine & DSP Audio](Voice-Engine-and-DSP-Audio.md)** | Provider voices + local `StatefulAudioDSP` (`metallic_bass`, `radio`, `deep_bass`), Kokoro-82M, Piper, and Android `VictorVoiceEngine`. |
+| **[Vision & Screen Recon](Vision-and-Screen-Recon.md)** | Continuous camera and adaptive screen capture pipelines with privacy blackout zones. |
+| **[Host Automation & Gaming](Host-Automation-and-Gaming.md)** | Desktop OS grounding, input arbiter, workflow memory, gaming macro combos, and Android Accessibility automation. |
+| **[Trusted Autonomy & Safety](Trusted-Autonomy-and-Safety.md)** | Operational autonomy defaults (`trusted_execution: true`), approval-gated high-risk operations, `TwoTierSafeguard`, and prompt-injection quarantine. |
+| **[Configuration & Environment](Configuration-and-Environment.md)** | `.env`, `config/victor_settings.json`, `config/permissions.json`, MCP servers, and 38 built-in plugins. |
+| **[Troubleshooting & FAQ](Troubleshooting-and-FAQ.md)** | Audio tuning, Android special permissions, offline mode, and connection troubleshooting. |
 
 ---
 
-## ⚡ Overview & Capabilities
+## Highlights (`v5.1.0`)
 
-VICTOR is engineered for ultra-low latency, bidirectional voice streaming, continuous multimodal video vision, and unrestricted local host manipulation:
-
-* 🎙️ **Voice First**: Sub-second full-duplex conversations with dynamic interruption handling.
-* 🤖 **Optimus Prime Voice**: Heroic leader cadence powered by a 3.5ms hardware comb-filter DSP resonance.
-* 👁️ **Visual Awareness**: Streams real-time screen capture and camera video frames directly to the multimodal AI core.
-* 🎮 **Full Host Operation**: Executes gaming macros, selects text, navigates applications, and runs shell commands.
+* **3-Mode Desktop Companion:** Mini Orb capsule with dropdown, dedicated `244×244` Big Orb Studio, and Full Dashboard (`Always-on-Top` & `Hide` switches).
+* **Android Companion (`v5.1.0`):** Zero Google voice search popups (`AudioRecord` + local `VictorAudioDsp`), animated **Top-Middle Wave & Orb Capsule** with **orb locking**, **Full-Screen Immersive Orb Mode**, and **`VictorMobileAutopilot`** background triage.
+* **38 Built-In Plugins & 8 MCP Presets:** Manage apps and external tools directly inside the Dashboard with auto-response triage and secret-safe CRUD.
+* **Background Autonomy & Workflow Memory:** Continuous system/git/email triage (`VictorAutopilot`) plus deterministic multi-step replay (`WorkflowMemory`).
 
 ---
 
-## 📜 Licensing
+## Licensing
 
-VICTOR is released under the **MIT License**. Copyright (c) 2026 **Little-Sufi**. See [`LICENSE`](../LICENSE) for details.
+VICTOR is released under the **MIT License**. Copyright (c) 2026–2027 **Little-Sufi**. See [`LICENSE`](../LICENSE).

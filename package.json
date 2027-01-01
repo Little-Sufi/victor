@@ -1,7 +1,12 @@
 {
   "name": "victor-core",
-  "version": "2.0.0",
-  "description": "VICTOR - Advanced Autonomous AI Assistant Host Engine",
+  "version": "5.1.0",
+  "description": "VICTOR (Virtual Intelligence Created to Outsmart Reality) — Autonomous Desktop & Android AI Companion with Gemini Live, OpenAI, Ollama, 38 Plugins, MCP Hub & Local DSP Voice",
+  "homepage": "https://little-sufi.github.io/victor/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Little-Sufi/victor.git"
+  },
   "main": "services/victor_node_service.js",
   "scripts": {
     "start": "node services/victor_node_service.js",
@@ -21,12 +26,20 @@
     "ws": "^8.18.0"
   },
   "keywords": [
-    "ai",
-    "assistant",
+    "ai-assistant",
+    "ai-agent",
     "victor",
-    "gemini",
-    "vision",
-    "automation"
+    "gemini-live",
+    "openai",
+    "ollama",
+    "mcp",
+    "model-context-protocol",
+    "plugins",
+    "desktop-companion",
+    "android",
+    "voice-assistant",
+    "automation",
+    "cybersecurity"
   ],
   "author": "Little-Sufi",
   "license": "MIT"

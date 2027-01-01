@@ -1,46 +1,86 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
   <defs>
-    <radialGradient id="spaceBg" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#021422"/>
-      <stop offset="70%" stop-color="#010a12"/>
-      <stop offset="100%" stop-color="#000205"/>
+    <radialGradient id="victorBg" cx="50%" cy="44%" r="62%">
+      <stop offset="0%" stop-color="#0b2440"/>
+      <stop offset="52%" stop-color="#061224"/>
+      <stop offset="100%" stop-color="#030711"/>
     </radialGradient>
-    <radialGradient id="sunGlow" cx="50%" cy="50%" r="50%">
+    <radialGradient id="auroraHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.58"/>
+      <stop offset="48%" stop-color="#0ea5e9" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#0284c7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="coreSphere" cx="46%" cy="38%" r="58%">
       <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="35%" stop-color="#d4fbff"/>
-      <stop offset="70%" stop-color="#00f0ff"/>
-      <stop offset="100%" stop-color="rgba(0,240,255,0)"/>
+      <stop offset="28%" stop-color="#e0f2fe"/>
+      <stop offset="64%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0369a1"/>
     </radialGradient>
-    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="6" result="blur"/>
-      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    <linearGradient id="rimGrad" x1="40" y1="32" x2="472" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67e8f9"/>
+      <stop offset="50%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="arcCyan" x1="90" y1="90" x2="422" y2="422" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f2fe"/>
+      <stop offset="42%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="arcEmerald" x1="120" y1="400" x2="392" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="50%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#bae6fd"/>
+    </linearGradient>
+    <linearGradient id="vGlyph" x1="256" y1="196" x2="256" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#04101f"/>
+      <stop offset="100%" stop-color="#07223d"/>
+    </linearGradient>
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
     </filter>
   </defs>
 
-  <!-- Background Circle Badge -->
-  <circle cx="256" cy="256" r="240" fill="url(#spaceBg)" stroke="#00f0ff" stroke-width="4" stroke-opacity="0.8"/>
+  <!-- Rounded squircle obsidian badge -->
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#victorBg)" stroke="url(#rimGrad)" stroke-width="5"/>
+  <rect x="34" y="34" width="444" height="444" rx="98" stroke="#38bdf8" stroke-opacity="0.16" stroke-width="1.5"/>
 
-  <!-- Concentric Keplerian Orbital Rings -->
-  <circle cx="256" cy="256" r="210" fill="none" stroke="#00f0ff" stroke-width="1.8" stroke-opacity="0.35" stroke-dasharray="8 6"/>
-  <circle cx="256" cy="256" r="160" fill="none" stroke="#00f0ff" stroke-width="2" stroke-opacity="0.5"/>
-  <circle cx="256" cy="256" r="115" fill="none" stroke="#00f0ff" stroke-width="2.2" stroke-opacity="0.65" stroke-dasharray="12 4"/>
-  <circle cx="256" cy="256" r="70" fill="none" stroke="#00f0ff" stroke-width="2.5" stroke-opacity="0.8"/>
+  <!-- Outer ambient aurora halo -->
+  <circle cx="256" cy="256" r="196" fill="url(#auroraHalo)"/>
 
-  <!-- Orbital Reticles & Planets -->
-  <circle cx="448" cy="200" r="8" fill="#22d9ee" filter="url(#glow)"/>
-  <circle cx="160" cy="140" r="10" fill="#d4fbff" filter="url(#glow)"/>
-  <circle cx="190" cy="350" r="7" fill="#00f0ff" filter="url(#glow)"/>
-  <circle cx="310" cy="290" r="6" fill="#a5f3fc" filter="url(#glow)"/>
+  <!-- Subtle symmetrical orbital telemetry rings -->
+  <circle cx="256" cy="256" r="182" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="6 10"/>
+  <circle cx="256" cy="256" r="154" stroke="#0ea5e9" stroke-opacity="0.34" stroke-width="2.5"/>
 
-  <!-- HUD Crosshair Brackets -->
-  <path d="M 256 12 L 256 36 M 256 500 L 256 476 M 12 256 L 36 256 M 500 256 L 476 256" stroke="#00f0ff" stroke-width="4" stroke-linecap="round"/>
-  <path d="M 80 80 L 100 80 M 80 80 L 80 100 M 432 80 L 412 80 M 432 80 L 432 100 M 80 432 L 100 432 M 80 432 L 80 412 M 432 432 L 412 432 M 432 432 L 432 412" stroke="#00f0ff" stroke-width="2.5" stroke-linecap="square" stroke-opacity="0.7"/>
+  <!-- Primary symmetrical Arc-Aurora sweeping segments -->
+  <g filter="url(#softGlow)">
+    <path d="M 118 192 A 154 154 0 0 1 320 116" stroke="url(#arcCyan)" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 394 320 A 154 154 0 0 1 192 396" stroke="url(#arcEmerald)" stroke-width="10" stroke-linecap="round"/>
+    <path d="M 378 158 A 144 144 0 0 1 398 274" stroke="#7dd3fc" stroke-width="6" stroke-linecap="round" stroke-opacity="0.9"/>
+    <path d="M 134 354 A 144 144 0 0 1 114 238" stroke="#22d3ee" stroke-width="6" stroke-linecap="round" stroke-opacity="0.9"/>
+  </g>
 
-  <!-- Solar Core / Central Star -->
-  <circle cx="256" cy="256" r="54" fill="url(#sunGlow)" filter="url(#glow)"/>
-  <circle cx="256" cy="256" r="32" fill="#d4fbff" stroke="#00f0ff" stroke-width="3"/>
-  <circle cx="256" cy="256" r="18" fill="#ffffff"/>
+  <!-- Inner hairline iris ring -->
+  <circle cx="256" cy="256" r="118" stroke="#bae6fd" stroke-opacity="0.45" stroke-width="2.5" stroke-dasharray="28 14"/>
 
-  <!-- Cybernetic Chevron 'V' -->
-  <path d="M 234 238 L 256 270 L 278 238" fill="none" stroke="#000e18" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Symmetrical cardinal orbital nodes -->
+  <circle cx="256" cy="74" r="15" fill="#10b981" fill-opacity="0.28"/>
+  <circle cx="256" cy="74" r="7" fill="#10b981"/>
+  <circle cx="256" cy="438" r="5.5" fill="#38bdf8"/>
+  <circle cx="74" cy="256" r="5.5" fill="#38bdf8"/>
+  <circle cx="438" cy="256" r="5.5" fill="#67e8f9"/>
+
+  <!-- Central glowing neural orb core -->
+  <circle cx="256" cy="256" r="96" fill="url(#coreSphere)" filter="url(#softGlow)"/>
+  <circle cx="256" cy="256" r="96" stroke="#e0f2fe" stroke-opacity="0.72" stroke-width="2.5"/>
+
+  <!-- Sculpted symmetrical geometric 'V' crest -->
+  <path d="M 198 214 L 228 214 L 256 286 L 284 214 L 314 214 L 269 322 L 243 322 Z" fill="url(#vGlyph)"/>
+  <path d="M 244 214 L 256 244 L 268 214 Z" fill="#0ea5e9" fill-opacity="0.9"/>
+
+  <!-- Subtle specular arc highlight -->
+  <path d="M 192 192 A 92 92 0 0 1 304 176" stroke="#ffffff" stroke-opacity="0.55" stroke-width="3.5" stroke-linecap="round"/>
 </svg>
