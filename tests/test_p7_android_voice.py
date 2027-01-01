@@ -124,7 +124,7 @@ def test_top_middle_orb_lock_and_mobile_autopilot():
 def test_v52_api_test_permissions_and_multiwindow_fixes():
     main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
     for token in (
-        "VICTOR v5.4.4",
+        "VICTOR v5.5.0",
         "VictorLiveSession",
         "onAudioTurnResult",
         "onLiveToolAction",
@@ -133,6 +133,11 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "stripWakePrefix",
         "followupUntilMs",
         "KEY_ALWAYS_LISTEN",
+        "KEY_USER_STOPPED_VOICE",
+        "enterOfflineMode",
+        "scheduleConnectivityRecovery",
+        "testLiveEndpoint",
+        "micHandoffExecutor",
         "showAndroidMcpDialog",
         "showApiKeyTestDialog",
         "Test Key",
@@ -168,6 +173,11 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "toolResponse",
         "interrupted",
         "setTcpNoDelay",
+        "LIVE_COOLDOWNS",
+        "testLiveEndpoint",
+        "FILLER_UTTERANCES",
+        "root.has(\"error\")",
+        "0.11f",
     ):
         assert token in live, f"Missing {token} in VictorLiveSession.java"
 
@@ -183,6 +193,8 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "mobile_tap",
         "mobile_global_action",
         "saveMcpConfig",
+        "readAsciiLine",
+        "5.5.0",
     ):
         assert token in mcp, f"Missing {token} in VictorMcpForegroundService.java"
 
@@ -191,6 +203,8 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "openSettingsSafe",
         "shouldEngageSpokenInput",
         "stripWakePrefix",
+        "isNetworkAvailable",
+        "getSystemPropertiesReport",
         "testGeminiApiKey",
         "discoverGeminiModels",
         "buildGeminiCandidates",
@@ -222,7 +236,7 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         assert token in dsp, f"Missing {token} in VictorAudioDsp.java"
 
     acc = (JAVA_DIR / "VictorAccessibilityService.java").read_text(encoding="utf-8")
-    assert "getBestAppRoot" in acc and "isIgnoredPackage" in acc and "getWindows()" in acc
+    assert "getBestAppRoot" in acc and "isIgnoredPackage" in acc and "getWindows()" in acc and "isEnabledInSettings" in acc
 
     voice = (JAVA_DIR / "VictorVoiceEngine.java").read_text(encoding="utf-8")
     for token in (
@@ -234,7 +248,9 @@ def test_v52_api_test_permissions_and_multiwindow_fixes():
         "singleCallGeminiAudio",
         "directed",
         "firstSpeechByte",
-        "noiseFloor * 0.94f",
+        "noiseFloor * 0.96f",
+        "totalSpeechFrames < 8",
+        "continuousWait",
         "markGeminiModelOverloaded",
         "isRetryableModelStatus",
         "__ERR_RETRY__:",

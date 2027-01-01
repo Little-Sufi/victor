@@ -131,6 +131,11 @@ public final class VictorVoiceEngine {
 
     @SuppressLint("MissingPermission")
     public void startListening() {
+        startListening(false);
+    }
+
+    @SuppressLint("MissingPermission")
+    public void startListening(boolean continuousWait) {
         if (listening.get()) {
             // Second tap while listening ends the utterance cleanly and transcribes it.
             finishUtterance();
@@ -142,16 +147,19 @@ public final class VictorVoiceEngine {
         listening.set(true);
 
         if (listener != null) {
-            listener.onStateChanged("listening", "VICTOR listening… tap MIC again when finished.");
+            listener.onStateChanged("listening",
+                    continuousWait
+                            ? "VICTOR listening quietly (local gate) — say 'Hey Victor'…"
+                            : "VICTOR listening… tap STOP when finished.");
         }
 
-        captureThread = new Thread(this::captureLoop, "victor-voice-capture");
+        captureThread = new Thread(() -> captureLoop(continuousWait), "victor-voice-capture");
         captureThread.setDaemon(true);
         captureThread.start();
     }
 
     @SuppressLint("MissingPermission")
-    private void captureLoop() {
+    private void captureLoop(boolean continuousWait) {
         int minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         int bufSize = Math.max(FRAME_BYTES * 8, minBuf * 2);
@@ -166,15 +174,19 @@ public final class VictorVoiceEngine {
         }
 
         ByteArrayOutputStream pcmBuffer = new ByteArrayOutputStream(SAMPLE_RATE * 2 * 5);
+        final int preRollFrames = 8; // 160 ms pre-roll while waiting locally
+        java.util.ArrayDeque<byte[]> preRoll = new java.util.ArrayDeque<>(preRollFrames + 1);
         byte[] frame = new byte[FRAME_BYTES];
         boolean speechStarted = false;
         int speechFrames = 0;
+        int totalSpeechFrames = 0;
         int firstSpeechByte = -1;
         int lastSpeechByte = -1;
         int calCount = 0;
-        float noiseFloor = 0.012f;
+        float noiseFloor = 0.025f;
         float peakLevel = 0f;
-        float lastSpeechMs = 0f;
+        long speechStartMs = 0L;
+        long lastSpeechMs = 0L;
         long lastUiTickMs = 0L;
         long startMs = System.currentTimeMillis();
 
@@ -185,25 +197,12 @@ public final class VictorVoiceEngine {
                 if (read <= 0) {
                     continue;
                 }
-                int writeOffset = pcmBuffer.size();
-                pcmBuffer.write(frame, 0, read);
                 float level = VictorAudioDsp.computeRmsLevel(frame, read);
                 if (level > peakLevel) {
                     peakLevel = level;
                 }
-                if (listener != null) {
-                    listener.onInputLevel(level);
-                }
-
-                long elapsed = System.currentTimeMillis() - startMs;
-                if (listener != null && elapsed - lastUiTickMs >= 400L) {
-                    lastUiTickMs = elapsed;
-                    String sec = String.format(Locale.US, "%.1fs", elapsed / 1000.0);
-                    listener.onStateChanged("listening",
-                            speechStarted
-                                    ? "VICTOR hearing you (" + sec + ")… auto-sends on pause."
-                                    : "VICTOR listening (" + sec + ")… speak now · tap STOP to send.");
-                }
+                long now = System.currentTimeMillis();
+                long elapsed = now - startMs;
 
                 if (calCount < CALIBRATION_FRAMES) {
                     noiseFloor = ((noiseFloor * calCount) + level) / (calCount + 1);
@@ -211,30 +210,65 @@ public final class VictorVoiceEngine {
                     continue;
                 }
 
-                float threshold = Math.max(0.036f, Math.min(0.30f, noiseFloor * 2.1f + 0.024f));
-                if (level >= threshold) {
+                // computeRmsLevel scales raw RMS by 4.5x -> 0.11f ≈ 0.024 raw RMS (-32 dBFS).
+                float threshold = Math.max(0.11f, Math.min(0.38f, noiseFloor * 2.6f + 0.055f));
+                boolean isVoiced = level >= threshold;
+
+                if (listener != null && (!continuousWait || speechStarted || isVoiced)) {
+                    listener.onInputLevel(isVoiced ? level : Math.min(level * 0.35f, 0.04f));
+                }
+
+                if (isVoiced) {
                     speechFrames++;
-                    if (speechFrames >= 2) {
+                    if (speechFrames >= 3) {
+                        totalSpeechFrames++;
                         if (!speechStarted) {
                             speechStarted = true;
-                            firstSpeechByte = Math.max(0, writeOffset - FRAME_BYTES);
+                            speechStartMs = now;
+                            pcmBuffer.reset();
+                            while (!preRoll.isEmpty()) {
+                                byte[] pre = preRoll.removeFirst();
+                                pcmBuffer.write(pre, 0, pre.length);
+                            }
+                            firstSpeechByte = 0;
                         }
+                        pcmBuffer.write(frame, 0, read);
                         lastSpeechByte = pcmBuffer.size();
-                        lastSpeechMs = elapsed;
+                        lastSpeechMs = now;
+                    } else if (!speechStarted) {
+                        byte[] copy = new byte[read];
+                        System.arraycopy(frame, 0, copy, 0, read);
+                        preRoll.addLast(copy);
+                        while (preRoll.size() > preRollFrames) preRoll.removeFirst();
+                    } else {
+                        pcmBuffer.write(frame, 0, read);
                     }
                 } else {
                     speechFrames = 0;
-                    // Adapt slowly to steady ambient fan/traffic noise so VAD never sticks open.
-                    noiseFloor = noiseFloor * 0.94f + level * 0.06f;
+                    noiseFloor = noiseFloor * 0.96f + level * 0.04f;
+                    if (!speechStarted) {
+                        byte[] copy = new byte[read];
+                        System.arraycopy(frame, 0, copy, 0, read);
+                        preRoll.addLast(copy);
+                        while (preRoll.size() > preRollFrames) preRoll.removeFirst();
+                    } else {
+                        pcmBuffer.write(frame, 0, read);
+                    }
                 }
 
-                if (speechStarted && (elapsed - lastSpeechMs) >= END_SILENCE_MS) {
+                if (listener != null && speechStarted && (now - lastUiTickMs >= 350L)) {
+                    lastUiTickMs = now;
+                    String sec = String.format(Locale.US, "%.1fs", (now - speechStartMs) / 1000.0);
+                    listener.onStateChanged("listening", "VICTOR hearing you (" + sec + ")…");
+                }
+
+                if (speechStarted && (now - lastSpeechMs) >= END_SILENCE_MS) {
                     break;
                 }
-                if (!speechStarted && elapsed >= NO_SPEECH_TIMEOUT_MS) {
+                if (speechStarted && (now - speechStartMs) >= MAX_UTTERANCE_MS) {
                     break;
                 }
-                if (elapsed >= MAX_UTTERANCE_MS) {
+                if (!continuousWait && !speechStarted && elapsed >= NO_SPEECH_TIMEOUT_MS) {
                     break;
                 }
             }
@@ -260,19 +294,20 @@ public final class VictorVoiceEngine {
             return;
         }
 
-        byte[] rawPcm = pcmBuffer.toByteArray();
-        // 0.30s minimum @ 16 kHz mono 16-bit = 9600 bytes.
-        if (rawPcm.length < 9600) {
+        // Strict local rejection: never upload silence, clicks, fan hum, or short taps to Gemini.
+        if ((!speechStarted || totalSpeechFrames < 8) && !finishRequested.get()) {
             if (listener != null) {
-                listener.onStateChanged("idle", "Audio too short — tap MIC and speak clearly.");
+                listener.onStateChanged("idle",
+                        "No clear speech detected (peak " + Math.round(peakLevel * 100) + "%).");
             }
             return;
         }
 
-        if (!speechStarted && !finishRequested.get() && peakLevel < 0.042f) {
+        byte[] rawPcm = pcmBuffer.toByteArray();
+        // 0.30s minimum @ 16 kHz mono 16-bit = 9600 bytes.
+        if (rawPcm.length < 9600) {
             if (listener != null) {
-                listener.onStateChanged("idle",
-                        "No voice detected (peak " + Math.round(peakLevel * 100) + "%). Speak closer or tap MIC.");
+                listener.onStateChanged("idle", "Audio too short — speak clearly.");
             }
             return;
         }
@@ -303,10 +338,10 @@ public final class VictorVoiceEngine {
             try {
                 JSONObject obj = new JSONObject(single.substring(9));
                 String heard = obj.optString("heard", "").trim();
-                boolean directed = obj.optBoolean("directed", true);
+                boolean directed = obj.optBoolean("directed", false);
                 String cmd = obj.optString("cmd", "").trim();
                 String reply = obj.optString("reply", "").trim();
-                if (!directed && cmd.isEmpty()) {
+                if (!directed || (heard.length() < 3)) {
                     if (listener != null) {
                         listener.onStateChanged("idle", "Listening silently (not addressed to VICTOR).");
                     }
@@ -922,15 +957,17 @@ public final class VictorVoiceEngine {
             String prompt = "You are VICTOR, an instant robotic AI assistant on Android. "
                     + "Listen to the audio and respond with ONLY minified JSON (no markdown): "
                     + "{\"heard\":\"exact words\",\"directed\":true/false,\"cmd\":\"short Android command or empty\",\"reply\":\"1 crisp sentence addressing Sir\"}. "
-                    + "Set directed=false if the speaker is talking to someone else or background noise (leave cmd and reply empty). "
-                    + "Set directed=true if they say Hey Victor / Victor, continue chatting with you, or give a direct phone command. "
-                    + "Use cmd for ANY phone action (e.g. 'open YouTube and search lo-fi', 'turn on flashlight', 'volume up', 'battery status', 'wifi off', 'search ...', 'call ...'). "
-                    + "If no intelligible speech, return {\"heard\":\"\",\"directed\":false,\"cmd\":\"\",\"reply\":\"\"}.";
+                    + "CRITICAL: If the audio is silence, static, fan hum, breathing, clicks, TV/background noise, or talking to someone else, "
+                    + "DO NOT guess or invent words — return {\"heard\":\"\",\"directed\":false,\"cmd\":\"\",\"reply\":\"\"}. "
+                    + "Set directed=true ONLY when clearly addressed ('Hey Victor' / 'Victor'), continuing an active chat, or giving a direct unambiguous phone command. "
+                    + "NEVER substitute apps (WhatsApp != YouTube).";
             JSONObject textPart = new JSONObject().put("text", prompt);
             JSONObject audioPart = new JSONObject().put("inlineData",
                     new JSONObject().put("mimeType", "audio/wav").put("data", b64));
-            JSONObject body = new JSONObject().put("contents", new JSONArray().put(
-                    new JSONObject().put("parts", new JSONArray().put(textPart).put(audioPart))));
+            JSONObject body = new JSONObject()
+                    .put("contents", new JSONArray().put(
+                            new JSONObject().put("parts", new JSONArray().put(textPart).put(audioPart))))
+                    .put("generationConfig", new JSONObject().put("temperature", 0.1));
 
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(body.toString().getBytes(StandardCharsets.UTF_8));

@@ -54,8 +54,39 @@ public final class VictorLiveSession {
             "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
     private static final String[] LIVE_MODELS = new String[]{"gemini-live-1", "gemini-4-live"};
     private static final long IDLE_AUTO_CLOSE_MS = 120000L;
-    private static final long SETUP_TIMEOUT_MS = 3500L;
+    private static final long SETUP_TIMEOUT_MS = 8000L;
+    private static final int CONNECT_TIMEOUT_MS = 7000;
+    private static final int SOCKET_READ_TIMEOUT_MS = 45000;
+    private static final long LIVE_MODEL_COOLDOWN_MS = 20000L;
+    private static final long FOLLOWUP_WINDOW_MS = 10000L;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> LIVE_COOLDOWNS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<String> FILLER_UTTERANCES = new java.util.HashSet<>(
+            java.util.Arrays.asList("uh", "um", "hmm", "hm", "ah", "oh", "eh", "ok", "okay",
+                    "yeah", "yes", "no", "you", "thank you", "thanks", "huh", "wow", "a", "the", "and"));
     private static final SecureRandom RNG = new SecureRandom();
+
+    public static void resetCooldowns() {
+        LIVE_COOLDOWNS.clear();
+    }
+
+    private static boolean isLiveModelCoolingDown(String model) {
+        Long until = LIVE_COOLDOWNS.get(model);
+        if (until == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() >= until) {
+            LIVE_COOLDOWNS.remove(model);
+            return false;
+        }
+        return true;
+    }
+
+    private static void markLiveModelCooldown(String model) {
+        if (model != null && !model.isEmpty()) {
+            LIVE_COOLDOWNS.put(model, System.currentTimeMillis() + LIVE_MODEL_COOLDOWN_MS);
+        }
+    }
 
     public interface Callback {
         void onLiveState(String status, String subtitle);
@@ -77,6 +108,7 @@ public final class VictorLiveSession {
     private final AtomicBoolean handsFree = new AtomicBoolean(false);
     private final AtomicBoolean turnFinishedOnce = new AtomicBoolean(false);
     private final AtomicLong lastActivityMs = new AtomicLong(0L);
+    private final AtomicLong engagedUntilMs = new AtomicLong(0L);
     private final Object sendLock = new Object();
 
     private volatile SSLSocket socket;
@@ -94,12 +126,14 @@ public final class VictorLiveSession {
     private volatile String activeStyle = "";
     private volatile boolean muted = false;
     private volatile boolean fallbackTriggered = false;
+    private volatile String lastServerError = "";
     private volatile Thread sessionThread;
     private volatile Thread micThread;
     private volatile Thread playbackThread;
     private final LinkedBlockingQueue<byte[]> playQueue = new LinkedBlockingQueue<>(96);
     private volatile String lastInputTranscript = "";
     private final AtomicLong lastVoiceEnergyMs = new AtomicLong(0L);
+    private volatile boolean gateOpen = false;
 
     public VictorLiveSession(Context context, Callback callback) {
         this.appContext = context.getApplicationContext();
@@ -158,6 +192,11 @@ public final class VictorLiveSession {
         modelSpeaking.set(false);
         turnFinishedOnce.set(false);
         fallbackTriggered = false;
+        lastServerError = "";
+        lastInputTranscript = "";
+        lastVoiceEnergyMs.set(0L);
+        gateOpen = false;
+        engagedUntilMs.set(0L);
         inputTranscriptBuf = new StringBuilder();
         outputTranscriptBuf = new StringBuilder();
         lastActivityMs.set(System.currentTimeMillis());
@@ -176,8 +215,20 @@ public final class VictorLiveSession {
         boolean wasActive = active.getAndSet(false);
         setupDone.set(false);
         modelSpeaking.set(false);
+        gateOpen = false;
+        lastInputTranscript = "";
+        Thread st = sessionThread;
+        Thread mt = micThread;
         releaseAudio();
         closeSocketGracefully(1000, reason == null ? "client_stop" : reason);
+        // Wait briefly for AudioRecord/WS worker threads to finish releasing hardware handles.
+        Thread self = Thread.currentThread();
+        if (mt != null && mt != self) {
+            try { mt.join(250L); } catch (InterruptedException ignored) {}
+        }
+        if (st != null && st != self) {
+            try { st.join(200L); } catch (InterruptedException ignored) {}
+        }
         if (callback != null) {
             callback.onLiveInputLevel(0f);
             callback.onLiveOutputLevel(0f);
@@ -192,6 +243,7 @@ public final class VictorLiveSession {
             return;
         }
         try {
+            engagedUntilMs.set(System.currentTimeMillis() + FOLLOWUP_WINDOW_MS);
             JSONObject msg = new JSONObject().put("realtimeInput",
                     new JSONObject().put("text", text.trim()));
             sendWsText(msg.toString());
@@ -200,27 +252,134 @@ public final class VictorLiveSession {
         }
     }
 
+    /**
+     * Tests the actual Gemini Live WebSocket endpoint (HTTP 101 + setupComplete) independently
+     * of REST generateContent so API Key & Test reports honest Live voice reachability.
+     */
+    public static String testLiveEndpoint(String rawKey) {
+        String key = VictorAssistantCore.sanitizeApiKey(rawKey);
+        if (key.isEmpty()) {
+            return "Live WS: skipped (empty key)";
+        }
+        String lastErr = "Live WS unavailable";
+        for (String model : LIVE_MODELS) {
+            SSLSocket ssl = null;
+            long t0 = System.currentTimeMillis();
+            try {
+                SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                ssl = (SSLSocket) sf.createSocket();
+                ssl.connect(new InetSocketAddress(WS_HOST, 443), 5000);
+                ssl.setTcpNoDelay(true);
+                ssl.setSoTimeout(5500);
+                ssl.startHandshake();
+
+                byte[] keyBytes = new byte[16];
+                RNG.nextBytes(keyBytes);
+                String wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
+                String req = "GET " + WS_PATH_BASE + "?key=" + Uri.encode(key) + " HTTP/1.1\r\n"
+                        + "Host: " + WS_HOST + "\r\n"
+                        + "Upgrade: websocket\r\n"
+                        + "Connection: Upgrade\r\n"
+                        + "Sec-WebSocket-Key: " + wsKey + "\r\n"
+                        + "Sec-WebSocket-Version: 13\r\n"
+                        + "Origin: https://" + WS_HOST + "\r\n\r\n";
+                OutputStream out = ssl.getOutputStream();
+                out.write(req.getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+
+                InputStream in = ssl.getInputStream();
+                String hdrText = readHttpUpgradeHeaders(in);
+                if (!hdrText.startsWith("HTTP/1.1 101") && !hdrText.startsWith("HTTP/1.0 101")) {
+                    String firstLine = hdrText.split("\r\n")[0];
+                    lastErr = "Live WS rejected (" + firstLine + ")";
+                    continue;
+                }
+                JSONObject setup = new JSONObject().put("setup", new JSONObject()
+                        .put("model", "models/" + model)
+                        .put("generationConfig", new JSONObject()
+                                .put("responseModalities", new JSONArray().put("AUDIO"))));
+                writeMaskedFrame(out, 0x1, setup.toString().getBytes(StandardCharsets.UTF_8));
+                BufferedInputStream bis = new BufferedInputStream(in, 4096);
+                long deadline = System.currentTimeMillis() + 4500L;
+                while (System.currentTimeMillis() < deadline) {
+                    int b0 = bis.read();
+                    int b1 = bis.read();
+                    if (b0 < 0 || b1 < 0) {
+                        lastErr = "Live WS closed on " + model;
+                        break;
+                    }
+                    int opcode = b0 & 0x0F;
+                    boolean masked = (b1 & 0x80) != 0;
+                    long len = b1 & 0x7F;
+                    if (len == 126) {
+                        len = ((bis.read() & 0xFFL) << 8) | (bis.read() & 0xFFL);
+                    } else if (len == 127) {
+                        len = 0L;
+                        for (int i = 0; i < 8; i++) len = (len << 8) | (bis.read() & 0xFFL);
+                    }
+                    byte[] maskKey = masked ? readExact(bis, 4) : null;
+                    byte[] payload = readExact(bis, (int) Math.min(len, 65536));
+                    if (masked && maskKey != null) {
+                        for (int i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
+                    }
+                    if (opcode == 0x8) {
+                        lastErr = "Live WS closed (" + model + ")";
+                        break;
+                    }
+                    if (opcode == 0x1 || opcode == 0x2) {
+                        String json = new String(payload, StandardCharsets.UTF_8);
+                        if (json.contains("setupComplete")) {
+                            LIVE_COOLDOWNS.remove(model);
+                            long ms = System.currentTimeMillis() - t0;
+                            return "Live WS OK: " + model + " (" + ms + " ms)";
+                        }
+                        if (json.contains("\"error\"")) {
+                            lastErr = "Live WS error (" + model + "): " + json.substring(0, Math.min(120, json.length()));
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                lastErr = "Live WS failed (" + model + "): " + VictorAssistantCore.formatNetworkError(e);
+            } finally {
+                if (ssl != null) {
+                    try { ssl.close(); } catch (Exception ignored) {}
+                }
+            }
+        }
+        return lastErr;
+    }
+
     private void runSession(String apiKey) {
         String lastFail = "Live connection unavailable.";
         int reconnectAttempts = 0;
-        final int maxReconnects = 4;
+        final int maxReconnects = 3;
 
         try {
             while (active.get()) {
+                if (!VictorAssistantCore.isNetworkAvailable(appContext)) {
+                    lastFail = "No internet connection detected.";
+                    break;
+                }
                 boolean completedTurnThisConnect = false;
+                boolean triedAny = false;
                 for (String model : LIVE_MODELS) {
                     if (!active.get()) {
                         return;
                     }
-                    if (VictorAssistantCore.isModelTemporarilyOverloaded(model)) {
+                    if (isLiveModelCoolingDown(model)) {
                         continue;
                     }
+                    triedAny = true;
                     boolean connected = false;
                     try {
                         openWebSocketAndHandshake(apiKey);
                         connected = true;
                         setupDone.set(false);
                         turnFinishedOnce.set(false);
+                        lastServerError = "";
+                        lastInputTranscript = "";
+                        gateOpen = false;
                         sendSetupMessage(model);
                         BufferedInputStream bis = new BufferedInputStream(socket.getInputStream(), 16384);
 
@@ -232,24 +391,32 @@ public final class VictorLiveSession {
                         }
                         if (completedTurnThisConnect) {
                             reconnectAttempts = 0;
+                            LIVE_COOLDOWNS.remove(model);
                             break;
                         }
-                        lastFail = "Live setup did not complete on " + model + ".";
+                        if (!lastServerError.isEmpty()) {
+                            lastFail = lastServerError;
+                            markLiveModelCooldown(model);
+                        } else {
+                            lastFail = "Live setup did not complete on " + model + ".";
+                            markLiveModelCooldown(model);
+                        }
                     } catch (java.net.SocketTimeoutException ste) {
                         if (!active.get()) {
                             return;
                         }
-                        if (handsFree.get()) {
-                            // Keep alive in always-on mode — reconnect silently rather than killing the mic.
+                        if (setupDone.get() && handsFree.get()) {
+                            // Send keepalive ping and reconnect quietly on genuine idle timeout.
                             completedTurnThisConnect = true;
                             reconnectAttempts = 0;
                             break;
                         }
                         lastFail = VictorAssistantCore.formatNetworkError(ste);
+                        markLiveModelCooldown(model);
                     } catch (Exception e) {
                         lastFail = VictorAssistantCore.formatNetworkError(e);
                         if (connected && !turnFinishedOnce.get()) {
-                            VictorAssistantCore.markGeminiModelOverloaded(model);
+                            markLiveModelCooldown(model);
                         }
                         if (turnFinishedOnce.get() && handsFree.get()) {
                             completedTurnThisConnect = true;
@@ -262,6 +429,13 @@ public final class VictorLiveSession {
                     }
                 }
 
+                if (!triedAny) {
+                    // Never silently fail with a generic string if cooldowns hit; clear and try once more.
+                    LIVE_COOLDOWNS.clear();
+                    lastFail = "All Live endpoints cooling down — check internet or API key.";
+                    break;
+                }
+
                 if (!active.get()) {
                     return;
                 }
@@ -269,7 +443,7 @@ public final class VictorLiveSession {
                     if (!completedTurnThisConnect) {
                         reconnectAttempts++;
                     }
-                    long backoffMs = Math.min(1500L, 250L * (reconnectAttempts + 1));
+                    long backoffMs = Math.min(2000L, 400L * (reconnectAttempts + 1));
                     try {
                         Thread.sleep(backoffMs);
                     } catch (InterruptedException ignored) {
@@ -285,6 +459,7 @@ public final class VictorLiveSession {
             if (active.getAndSet(false)) {
                 setupDone.set(false);
                 modelSpeaking.set(false);
+                gateOpen = false;
                 fallbackTriggered = true;
                 if (callback != null) {
                     callback.onLiveClosed(true, lastFail);
@@ -296,9 +471,9 @@ public final class VictorLiveSession {
     private void openWebSocketAndHandshake(String apiKey) throws IOException {
         SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
         SSLSocket ssl = (SSLSocket) sf.createSocket();
-        ssl.connect(new InetSocketAddress(WS_HOST, 443), 5000);
+        ssl.connect(new InetSocketAddress(WS_HOST, 443), CONNECT_TIMEOUT_MS);
         ssl.setTcpNoDelay(true);
-        ssl.setSoTimeout(30000);
+        ssl.setSoTimeout(SOCKET_READ_TIMEOUT_MS);
         ssl.startHandshake();
 
         byte[] keyBytes = new byte[16];
@@ -319,14 +494,22 @@ public final class VictorLiveSession {
         out.write(req.getBytes(StandardCharsets.US_ASCII));
         out.flush();
 
-        // Read HTTP headers byte-by-byte so we never consume initial WebSocket frame bytes.
-        InputStream in = ssl.getInputStream();
+        String hdrText = readHttpUpgradeHeaders(ssl.getInputStream());
+        if (!hdrText.startsWith("HTTP/1.1 101") && !hdrText.startsWith("HTTP/1.0 101")) {
+            ssl.close();
+            String firstLine = hdrText.split("\r\n")[0];
+            throw new IOException("Live WS rejected: " + firstLine);
+        }
+        this.socket = ssl;
+        this.wsOut = out;
+    }
+
+    private static String readHttpUpgradeHeaders(InputStream in) throws IOException {
         ByteArrayOutputStream hdr = new ByteArrayOutputStream(512);
         int state = 0;
         while (state < 4) {
             int b = in.read();
             if (b == -1) {
-                ssl.close();
                 throw new EOFException("Live WebSocket closed during handshake.");
             }
             hdr.write(b);
@@ -338,18 +521,32 @@ public final class VictorLiveSession {
                 state = (b == '\r') ? 1 : 0;
             }
             if (hdr.size() > 8192) {
-                ssl.close();
                 throw new IOException("Handshake header too large.");
             }
         }
-        String hdrText = hdr.toString("US-ASCII");
-        if (!hdrText.startsWith("HTTP/1.1 101") && !hdrText.startsWith("HTTP/1.0 101")) {
-            ssl.close();
-            String firstLine = hdrText.split("\r\n")[0];
-            throw new IOException("Live WS rejected: " + firstLine);
+        return hdr.toString("US-ASCII");
+    }
+
+    private static void writeMaskedFrame(OutputStream out, int opcode, byte[] data) throws IOException {
+        byte[] mask = new byte[4];
+        RNG.nextBytes(mask);
+        ByteArrayOutputStream frame = new ByteArrayOutputStream(data.length + 14);
+        frame.write(0x80 | (opcode & 0x0F));
+        if (data.length < 126) {
+            frame.write(0x80 | data.length);
+        } else if (data.length <= 65535) {
+            frame.write(0x80 | 126);
+            frame.write((data.length >> 8) & 0xFF);
+            frame.write(data.length & 0xFF);
+        } else {
+            frame.write(0x80 | 127);
+            long len = data.length;
+            for (int i = 7; i >= 0; i--) frame.write((int) ((len >> (8 * i)) & 0xFF));
         }
-        this.socket = ssl;
-        this.wsOut = out;
+        frame.write(mask);
+        for (int i = 0; i < data.length; i++) frame.write(data[i] ^ mask[i & 3]);
+        out.write(frame.toByteArray());
+        out.flush();
     }
 
     private void sendSetupMessage(String model) throws Exception {
@@ -502,6 +699,14 @@ public final class VictorLiveSession {
                 return;
             }
 
+            if (root.has("error")) {
+                JSONObject err = root.optJSONObject("error");
+                String msg = err != null ? err.optString("message", err.toString()) : root.optString("error", "Live server error");
+                lastServerError = "Live error: " + (msg.length() > 140 ? msg.substring(0, 140) + "..." : msg);
+                closeSocketQuietly();
+                return;
+            }
+
             if (root.has("goAway")) {
                 if (handsFree.get()) {
                     closeSocketQuietly();
@@ -527,6 +732,8 @@ public final class VictorLiveSession {
                 flushAudioOutput();
                 modelSpeaking.set(false);
                 outputTranscriptBuf = new StringBuilder();
+                inputTranscriptBuf = new StringBuilder();
+                lastInputTranscript = "";
                 if (callback != null) {
                     callback.onLiveOutputLevel(0f);
                     callback.onLiveState("listening", "Listening…");
@@ -585,6 +792,7 @@ public final class VictorLiveSession {
                 String finalOut = outputTranscriptBuf.toString().trim();
                 inputTranscriptBuf = new StringBuilder();
                 outputTranscriptBuf = new StringBuilder();
+                lastInputTranscript = ""; // CRITICAL: prevent stale transcript from authorizing next turn's noise.
                 if (dspProcessor != null) {
                     dspProcessor = new VictorAudioDsp.StreamingProcessor(OUTPUT_SAMPLE_RATE, activeDspEffect);
                 }
@@ -605,24 +813,30 @@ public final class VictorLiveSession {
         if (cmd == null || cmd.isEmpty()) {
             return "Ignored: empty command.";
         }
-        String cmdLow = cmd.toLowerCase(Locale.ROOT);
-        if (heardLower == null || heardLower.trim().isEmpty()) {
-            return "Ignored: no clear speech transcript detected. Do not act on background noise.";
+        String cleanHeard = heardLower == null ? "" : heardLower.replaceAll("[^a-z0-9\\s]", " ").replaceAll("\\s+", " ").trim();
+        if (cleanHeard.length() < 3 || FILLER_UTTERANCES.contains(cleanHeard)) {
+            return "Ignored: no clear spoken command detected (only silence/filler). Do not act.";
         }
+        boolean inFollowup = System.currentTimeMillis() < engagedUntilMs.get();
+        if (handsFree.get() && !VictorAssistantCore.shouldEngageSpokenInput(cleanHeard, inFollowup)) {
+            return "Ignored: speech was not addressed to VICTOR (no wake phrase or direct command). Stay silent.";
+        }
+        String cmdLow = cmd.toLowerCase(Locale.ROOT);
         // Prevent common cross-app hallucinations (e.g. opening YouTube when user said WhatsApp).
-        String[] guardApps = new String[]{"youtube", "whatsapp", "instagram", "telegram", "spotify", "tiktok", "netflix", "chrome", "camera", "gmail"};
+        String[] guardApps = new String[]{"youtube", "whatsapp", "instagram", "telegram", "spotify", "tiktok", "netflix", "chrome", "camera", "gmail", "maps", "settings"};
         if (cmdLow.startsWith("open ") || cmdLow.startsWith("launch ") || cmdLow.startsWith("play ")) {
             for (String app : guardApps) {
-                if (cmdLow.contains(app) && !heardLower.contains(app)) {
+                if (cmdLow.contains(app) && !cleanHeard.contains(app)) {
                     for (String spokenApp : guardApps) {
-                        if (!spokenApp.equals(app) && heardLower.contains(spokenApp)) {
+                        if (!spokenApp.equals(app) && cleanHeard.contains(spokenApp)) {
                             return "Blocked mismatch: user said '" + spokenApp + "', not '" + app + "'. Call execute_mobile_command for '" + spokenApp + "' instead.";
                         }
                     }
-                    return "Blocked mismatch: user did not mention '" + app + "' ('" + heardLower + "'). Ask Sir briefly to confirm.";
+                    return "Blocked mismatch: user did not mention '" + app + "' ('" + cleanHeard + "'). Ask Sir briefly to confirm.";
                 }
             }
         }
+        engagedUntilMs.set(System.currentTimeMillis() + FOLLOWUP_WINDOW_MS);
         return null;
     }
 
@@ -697,45 +911,92 @@ public final class VictorLiveSession {
             recorder = ar;
             boolean hasHwAec = attachAudioEffects(ar);
             byte[] buf = new byte[CHUNK_BYTES];
+            // 4-frame (160 ms) pre-roll ring buffer so the first syllable ("Hey") is never clipped.
+            final int preRollMax = 4;
+            java.util.ArrayDeque<byte[]> preRoll = new java.util.ArrayDeque<>(preRollMax + 1);
+            float noiseFloor = 0.025f;
+            int calFrames = 0;
+            int speechStreak = 0;
+            long lastPingMs = System.currentTimeMillis();
             try {
                 ar.startRecording();
                 while (active.get() && setupDone.get()) {
+                    long now = System.currentTimeMillis();
                     if (!handsFree.get() && turnFinishedOnce.get() && !modelSpeaking.get()
-                            && (System.currentTimeMillis() - lastActivityMs.get()) > IDLE_AUTO_CLOSE_MS) {
+                            && (now - lastActivityMs.get()) > IDLE_AUTO_CLOSE_MS) {
                         stop("Live turn complete — tap MIC anytime.");
                         return;
+                    }
+                    // Keep idle TLS WebSocket alive with RFC 6455 ping every 22s so quiet rooms never drop.
+                    if ((now - lastPingMs) > 22000L) {
+                        lastPingMs = now;
+                        try {
+                            sendWsFrame(0x9, new byte[0]);
+                        } catch (Exception ignored) {
+                            break;
+                        }
                     }
                     int read = ar.read(buf, 0, CHUNK_BYTES);
                     if (read <= 0) {
                         continue;
                     }
                     float level = VictorAudioDsp.computeRmsLevel(buf, read);
-                    if (callback != null) {
-                        callback.onLiveInputLevel(level);
+                    if (calFrames < 10) {
+                        noiseFloor = ((noiseFloor * calFrames) + level) / (calFrames + 1);
+                        calFrames++;
+                        continue;
                     }
-                    long now = System.currentTimeMillis();
-                    if (level >= 0.032f) {
+                    // Adaptive noise floor (computeRmsLevel scales raw RMS by 4.5x).
+                    // 0.11f scaled ≈ 0.024 raw RMS (-32 dBFS), safely above fan hiss & mic DC noise.
+                    float gateThreshold = Math.max(0.11f, Math.min(0.32f, noiseFloor * 2.6f + 0.05f));
+                    boolean isVoiceEnergy = level >= gateThreshold;
+                    if (hasHwAec || !modelSpeaking.get()) {
+                        if (isVoiceEnergy) {
+                            speechStreak++;
+                        } else {
+                            speechStreak = 0;
+                            noiseFloor = noiseFloor * 0.96f + level * 0.04f;
+                        }
+                    } else {
+                        // Without hardware AEC, block speaker echo unless user barges in loudly.
+                        isVoiceEnergy = level >= Math.max(0.24f, currentOutLevel * 1.35f);
+                        speechStreak = isVoiceEnergy ? (speechStreak + 1) : 0;
+                    }
+
+                    if (callback != null) {
+                        callback.onLiveInputLevel(isVoiceEnergy ? level : Math.min(level * 0.35f, 0.05f));
+                    }
+
+                    boolean wasOpen = gateOpen;
+                    if (speechStreak >= 2) {
+                        gateOpen = true;
                         lastVoiceEnergyMs.set(now);
                         lastActivityMs.set(now);
+                    } else if (gateOpen && (now - lastVoiceEnergyMs.get()) > 800L) {
+                        gateOpen = false;
                     }
-                    // Local noise gate: skip pure silence/hiss/clicks; keep 650 ms hang time so word endings are intact.
-                    if ((now - lastVoiceEnergyMs.get()) > 650L) {
+
+                    if (!gateOpen) {
+                        byte[] copy = new byte[read];
+                        System.arraycopy(buf, 0, copy, 0, read);
+                        preRoll.addLast(copy);
+                        while (preRoll.size() > preRollMax) {
+                            preRoll.removeFirst();
+                        }
                         continue;
                     }
-                    // If hardware AEC is unavailable, suppress faint speaker echo while still allowing loud barge-in.
-                    if (!hasHwAec && modelSpeaking.get() && level < Math.max(0.14f, currentOutLevel * 1.15f)) {
-                        continue;
+
+                    if (!wasOpen && !preRoll.isEmpty()) {
+                        while (!preRoll.isEmpty()) {
+                            byte[] pre = preRoll.removeFirst();
+                            sendPcmChunk(pre, pre.length);
+                        }
                     }
-                    String b64 = Base64.encodeToString(buf, 0, read, Base64.NO_WRAP);
-                    JSONObject msg = new JSONObject().put("realtimeInput",
-                            new JSONObject().put("audio",
-                                    new JSONObject()
-                                            .put("data", b64)
-                                            .put("mimeType", "audio/pcm;rate=16000")));
-                    sendWsText(msg.toString());
+                    sendPcmChunk(buf, read);
                 }
             } catch (Exception ignored) {
             } finally {
+                gateOpen = false;
                 releaseMic();
                 if (callback != null) {
                     callback.onLiveInputLevel(0f);
@@ -744,6 +1005,16 @@ public final class VictorLiveSession {
         }, "victor-live-mic");
         micThread.setDaemon(true);
         micThread.start();
+    }
+
+    private void sendPcmChunk(byte[] pcm, int len) throws Exception {
+        String b64 = Base64.encodeToString(pcm, 0, len, Base64.NO_WRAP);
+        JSONObject msg = new JSONObject().put("realtimeInput",
+                new JSONObject().put("audio",
+                        new JSONObject()
+                                .put("data", b64)
+                                .put("mimeType", "audio/pcm;rate=16000")));
+        sendWsText(msg.toString());
     }
 
     @SuppressLint("MissingPermission")

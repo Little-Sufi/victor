@@ -77,8 +77,8 @@ public class VictorMcpForegroundService extends Service {
 
     private void handleClient(Socket sock) {
         try (Socket s = sock) {
-            BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
-            String reqLine = reader.readLine();
+            java.io.InputStream rawIn = new java.io.BufferedInputStream(s.getInputStream(), 8192);
+            String reqLine = readAsciiLine(rawIn);
             if (reqLine == null) {
                 return;
             }
@@ -87,7 +87,7 @@ public class VictorMcpForegroundService extends Service {
             String rawTarget = parts.length >= 2 ? parts[1] : "/";
             int contentLen = 0;
             String headerLine;
-            while ((headerLine = reader.readLine()) != null && !headerLine.isEmpty()) {
+            while ((headerLine = readAsciiLine(rawIn)) != null && !headerLine.isEmpty()) {
                 int colon = headerLine.indexOf(':');
                 if (colon > 0) {
                     String hName = headerLine.substring(0, colon).trim().toLowerCase();
@@ -101,14 +101,14 @@ public class VictorMcpForegroundService extends Service {
             }
             String body = "";
             if (contentLen > 0) {
-                char[] buf = new char[contentLen];
+                byte[] buf = new byte[contentLen];
                 int read = 0;
                 while (read < contentLen) {
-                    int n = reader.read(buf, read, contentLen - read);
+                    int n = rawIn.read(buf, read, contentLen - read);
                     if (n < 0) break;
                     read += n;
                 }
-                body = new String(buf, 0, read);
+                body = new String(buf, 0, read, StandardCharsets.UTF_8);
             }
 
             Uri uri = Uri.parse("http://127.0.0.1:8080" + rawTarget);
@@ -127,6 +127,23 @@ public class VictorMcpForegroundService extends Service {
             s.getOutputStream().write(bodyBytes);
         } catch (Exception ignored) {
         }
+    }
+
+    private static String readAsciiLine(java.io.InputStream in) throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(128);
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\r') {
+                continue;
+            }
+            if (b == '\n') {
+                return out.toString("US-ASCII");
+            }
+            if (out.size() < 8192) {
+                out.write(b);
+            }
+        }
+        return out.size() > 0 ? out.toString("US-ASCII") : null;
     }
 
     private String handleRestEndpoint(String path, Uri uri) throws Exception {
@@ -191,7 +208,7 @@ public class VictorMcpForegroundService extends Service {
             default:
                 return new JSONObject()
                         .put("service", "VICTOR Android Assistant MCP")
-                        .put("version", "5.4.0")
+                        .put("version", "5.5.0")
                         .put("mcp_endpoint", "http://127.0.0.1:8080/mcp")
                         .put("protocol", "2025-03-26")
                         .put("tools_count", 12)
@@ -223,7 +240,7 @@ public class VictorMcpForegroundService extends Service {
                                     .put("protocolVersion", "2025-03-26")
                                     .put("serverInfo", new JSONObject()
                                             .put("name", "victor-android-mcp")
-                                            .put("version", "5.4.0"))
+                                            .put("version", "5.5.0"))
                                     .put("capabilities", new JSONObject()
                                             .put("tools", new JSONObject().put("listChanged", false))))
                             .toString();

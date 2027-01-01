@@ -49,6 +49,43 @@ public class VictorOverlayService extends Service {
     public static final String KEY_ORB_LOCKED = "victor_orb_locked";
     public static final String KEY_OVERLAY_ENABLED = "victor_overlay_enabled";
     private static final String CHANNEL_ID = "victor_overlay";
+    private static final String ALERT_CHANNEL_ID = "victor_alerts";
+    private static final Object MIC_HANDOFF_LOCK = new Object();
+    private static volatile long lastAlertNotifyMs = 0L;
+
+    public static void notifyConnectionAlert(Context ctx, String title, String message) {
+        if (ctx == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastAlertNotifyMs < 30000L && title != null && title.contains("Lost")) {
+            return;
+        }
+        lastAlertNotifyMs = now;
+        try {
+            NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+            if (nm == null) {
+                return;
+            }
+            NotificationChannel alertCh = new NotificationChannel(
+                    ALERT_CHANNEL_ID, "VICTOR Alerts", NotificationManager.IMPORTANCE_HIGH);
+            nm.createNotificationChannel(alertCh);
+            Intent openIntent = new Intent(ctx, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent pi = PendingIntent.getActivity(
+                    ctx, 103, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification notif = new Notification.Builder(ctx, ALERT_CHANNEL_ID)
+                    .setContentTitle(title == null ? "VICTOR Status" : title)
+                    .setContentText(message == null ? "" : message)
+                    .setStyle(new Notification.BigTextStyle().bigText(message == null ? "" : message))
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(103, notif);
+        } catch (Exception ignored) {
+        }
+    }
 
     private static volatile VictorOverlayService instance;
     private static volatile String liveStatus = "idle";
@@ -94,13 +131,13 @@ public class VictorOverlayService extends Service {
         if (svc == null) {
             return false;
         }
-        return svc.startBackgroundVoiceInternal();
+        return svc.startBackgroundVoiceInternal(false);
     }
 
     public static void stopBackgroundVoice() {
         VictorOverlayService svc = instance;
         if (svc != null) {
-            svc.stopBackgroundVoiceInternal();
+            svc.stopBackgroundVoiceInternal(false);
         }
     }
 
@@ -108,76 +145,113 @@ public class VictorOverlayService extends Service {
         return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private boolean startBackgroundVoiceInternal() {
+    private boolean startBackgroundVoiceInternal(boolean explicitUserTap) {
         if (!hasRecordAudioPermission()) {
             launchMain("auto_listen", null);
             return false;
         }
-        promoteForegroundWithMic();
-        if (backgroundLiveSession == null) {
-            backgroundLiveSession = new VictorLiveSession(this, new VictorLiveSession.Callback() {
-                @Override
-                public void onLiveState(String status, String subtitle) {
-                    liveStatus = (status == null || status.isEmpty()) ? "listening" : status.toLowerCase(Locale.ROOT);
-                    handler.post(VictorOverlayService.this::refreshChips);
-                }
+        synchronized (MIC_HANDOFF_LOCK) {
+            SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
+            if (explicitUserTap) {
+                prefs.edit().putBoolean(VictorAssistantCore.KEY_USER_STOPPED_VOICE, false).apply();
+                VictorLiveSession.resetCooldowns();
+            } else if (prefs.getBoolean(VictorAssistantCore.KEY_USER_STOPPED_VOICE, false)) {
+                return false;
+            }
+            if (!VictorAssistantCore.isNetworkAvailable(this)) {
+                liveStatus = "idle";
+                handler.post(() -> {
+                    refreshChips();
+                    android.widget.Toast.makeText(
+                            this,
+                            "VICTOR offline — no internet connection. Local mode ready.",
+                            android.widget.Toast.LENGTH_SHORT
+                    ).show();
+                });
+                notifyConnectionAlert(this, "VICTOR Connection Lost",
+                        "No internet detected. Open VICTOR for local offline voice & phone commands.");
+                return false;
+            }
+            promoteForegroundWithMic();
+            if (backgroundLiveSession == null) {
+                backgroundLiveSession = new VictorLiveSession(this, new VictorLiveSession.Callback() {
+                    @Override
+                    public void onLiveState(String status, String subtitle) {
+                        liveStatus = (status == null || status.isEmpty()) ? "listening" : status.toLowerCase(Locale.ROOT);
+                        handler.post(VictorOverlayService.this::refreshChips);
+                    }
 
-                @Override
-                public void onLiveInputLevel(float level) {
-                    liveAudioLevel = Math.max(0f, Math.min(1f, level));
-                }
+                    @Override
+                    public void onLiveInputLevel(float level) {
+                        liveAudioLevel = Math.max(0f, Math.min(1f, level));
+                    }
 
-                @Override
-                public void onLiveOutputLevel(float level) {
-                    liveAudioLevel = Math.max(0f, Math.min(1f, level));
-                }
+                    @Override
+                    public void onLiveOutputLevel(float level) {
+                        liveAudioLevel = Math.max(0f, Math.min(1f, level));
+                    }
 
-                @Override
-                public void onLiveToolAction(String command, String result) {
-                    liveStatus = "thinking";
-                }
+                    @Override
+                    public void onLiveToolAction(String command, String result) {
+                        liveStatus = "thinking";
+                        handler.post(() -> android.widget.Toast.makeText(
+                                VictorOverlayService.this,
+                                "VICTOR: " + command,
+                                android.widget.Toast.LENGTH_SHORT
+                        ).show());
+                    }
 
-                @Override
-                public void onLiveClosed(boolean fallbackRecommended, String reason) {
-                    liveStatus = "idle";
-                    liveAudioLevel = 0f;
-                    handler.post(() -> {
-                        refreshChips();
-                        if (fallbackRecommended && reason != null && !reason.trim().isEmpty()) {
-                            android.widget.Toast.makeText(
-                                    VictorOverlayService.this,
-                                    "VICTOR mic paused: " + reason,
-                                    android.widget.Toast.LENGTH_SHORT
-                            ).show();
-                        }
-                    });
-                }
-            });
+                    @Override
+                    public void onLiveClosed(boolean fallbackRecommended, String reason) {
+                        liveStatus = "idle";
+                        liveAudioLevel = 0f;
+                        handler.post(() -> {
+                            refreshChips();
+                            if (fallbackRecommended && reason != null && !reason.trim().isEmpty()) {
+                                android.widget.Toast.makeText(
+                                        VictorOverlayService.this,
+                                        "VICTOR Live lost: " + reason,
+                                        android.widget.Toast.LENGTH_SHORT
+                                ).show();
+                                notifyConnectionAlert(
+                                        VictorOverlayService.this,
+                                        "VICTOR Live Connection Lost",
+                                        reason + " — tap to reopen or use local offline commands.");
+                            }
+                        });
+                    }
+                });
+            }
+            if (backgroundLiveSession.isActive()) {
+                return true;
+            }
+            String persona = prefs.getString("active_character", "optimus_prime");
+            VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(persona);
+            boolean started = backgroundLiveSession.start(preset, true);
+            if (started) {
+                liveStatus = "listening";
+            } else {
+                // No Gemini API key configured yet — open app so user can paste key.
+                launchMain("auto_listen", null);
+            }
+            handler.post(this::refreshChips);
+            return started;
         }
-        if (backgroundLiveSession.isActive()) {
-            return true;
-        }
-        SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
-        String persona = prefs.getString("active_character", "optimus_prime");
-        VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(persona);
-        boolean started = backgroundLiveSession.start(preset, true);
-        if (started) {
-            liveStatus = "listening";
-        } else {
-            // No Gemini API key configured yet — open app so user can paste key.
-            launchMain("auto_listen", null);
-        }
-        handler.post(this::refreshChips);
-        return started;
     }
 
-    private void stopBackgroundVoiceInternal() {
-        if (backgroundLiveSession != null) {
-            backgroundLiveSession.stop("Overlay voice paused.");
+    private void stopBackgroundVoiceInternal(boolean explicitUserTap) {
+        synchronized (MIC_HANDOFF_LOCK) {
+            if (explicitUserTap) {
+                getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE)
+                        .edit().putBoolean(VictorAssistantCore.KEY_USER_STOPPED_VOICE, true).apply();
+            }
+            if (backgroundLiveSession != null) {
+                backgroundLiveSession.stop("Overlay voice paused.");
+            }
+            liveStatus = "idle";
+            liveAudioLevel = 0f;
+            handler.post(this::refreshChips);
         }
-        liveStatus = "idle";
-        liveAudioLevel = 0f;
-        handler.post(this::refreshChips);
     }
 
     private void toggleBackgroundVoiceInternal() {
@@ -185,11 +259,13 @@ public class VictorOverlayService extends Service {
         if (dropdownMenu != null) {
             dropdownMenu.setVisibility(View.GONE);
         }
-        if (backgroundLiveSession != null && backgroundLiveSession.isActive()) {
-            stopBackgroundVoiceInternal();
-        } else {
-            startBackgroundVoiceInternal();
-        }
+        new Thread(() -> {
+            if (backgroundLiveSession != null && backgroundLiveSession.isActive()) {
+                stopBackgroundVoiceInternal(true);
+            } else {
+                startBackgroundVoiceInternal(true);
+            }
+        }, "victor-overlay-voice-toggle").start();
     }
 
     private void promoteForegroundWithMic() {
@@ -635,7 +711,7 @@ public class VictorOverlayService extends Service {
 
     @Override
     public void onDestroy() {
-        stopBackgroundVoiceInternal();
+        stopBackgroundVoiceInternal(false);
         handler.removeCallbacks(animTick);
         if (windowManager != null && rootContainer != null) {
             try {

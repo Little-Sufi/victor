@@ -43,6 +43,31 @@ public class VictorAccessibilityService extends AccessibilityService {
         return super.onUnbind(intent);
     }
 
+    @Override
+    public void onDestroy() {
+        instance = null;
+        super.onDestroy();
+    }
+
+    public static boolean isEnabledInSettings(android.content.Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        try {
+            String enabled = android.provider.Settings.Secure.getString(
+                    ctx.getContentResolver(),
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled == null || enabled.isEmpty()) {
+                return false;
+            }
+            String expected = ctx.getPackageName() + "/" + VictorAccessibilityService.class.getName();
+            String shortName = ctx.getPackageName() + "/.VictorAccessibilityService";
+            return enabled.contains(expected) || enabled.contains(shortName);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public boolean tapAt(float x, float y) {
         Path path = new Path();
         path.moveTo(x, y);

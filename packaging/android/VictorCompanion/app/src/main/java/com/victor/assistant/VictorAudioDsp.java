@@ -108,7 +108,7 @@ public final class VictorAudioDsp {
                 peak = s;
             }
         }
-        if (peak < 250 || peak >= 18000) {
+        if (peak < 900 || peak >= 18000) {
             return pcm16;
         }
         float gain = Math.min(3.2f, 22000f / peak);

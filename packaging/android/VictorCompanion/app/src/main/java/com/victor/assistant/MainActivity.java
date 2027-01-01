@@ -68,9 +68,17 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     private Button lockBtn;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger utteranceSeq = new AtomicInteger(0);
+    private final java.util.concurrent.ExecutorService micHandoffExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile JSONObject cachedTelemetry = new JSONObject();
 
     private volatile boolean muted = false;
     private volatile boolean handsFreeMode = true;
+    private volatile boolean userStoppedVoice = false;
+    private volatile boolean offlineMode = false;
+    private volatile int consecutiveVoiceErrors = 0;
+    private volatile long lastOfflineAlertMs = 0L;
+    private volatile boolean recoveryScheduled = false;
     private volatile long followupUntilMs = 0L;
     private volatile String status = "idle";
     private volatile String subtitle = "VICTOR Always-On Ready — say 'Hey Victor' or give a command.";
@@ -90,6 +98,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
         SharedPreferences initPrefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
         handsFreeMode = initPrefs.getBoolean(VictorAssistantCore.KEY_ALWAYS_LISTEN, true);
+        userStoppedVoice = initPrefs.getBoolean(VictorAssistantCore.KEY_USER_STOPPED_VOICE, false);
 
         webServer = new VictorLocalWebServer(this);
         webServer.start();
@@ -133,7 +142,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR v5.4.4");
+        badge.setText("VICTOR v5.5.0");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -189,14 +198,19 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         scheduleTelemetryPush();
         startPcSyncLoop();
 
-        // Auto-start always-on selective Live listening when permissions & key are ready.
-        if (handsFreeMode && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        // Auto-start always-on selective Live listening ONLY if user didn't stop it and network is up.
+        if (handsFreeMode && !userStoppedVoice
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 && voiceEngine != null && voiceEngine.hasAudioTranscriptionProvider()) {
             uiHandler.postDelayed(() -> {
-                if (handsFreeMode && !isFinishing() && !muted
+                if (handsFreeMode && !userStoppedVoice && !isFinishing() && !muted
                         && (liveSession == null || !liveSession.isActive())
                         && (voiceEngine == null || !voiceEngine.isListening())) {
-                    startVoiceCapture();
+                    if (VictorAssistantCore.isNetworkAvailable(this)) {
+                        startVoiceCapture();
+                    } else {
+                        enterOfflineMode("No internet connection detected.");
+                    }
                 }
             }, 650);
         }
@@ -307,9 +321,22 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         if (liveSession != null) {
             liveSession.setHandsFree(handsFreeMode);
         }
-        subtitle = handsFreeMode
-                ? "Always-On ON — say 'Hey Victor' or a command anytime."
-                : "Always-On paused — tap MIC when you want to speak.";
+        if (handsFreeMode) {
+            setUserStoppedVoice(false);
+            offlineMode = false;
+            consecutiveVoiceErrors = 0;
+            VictorLiveSession.resetCooldowns();
+            subtitle = "Always-On ON — say 'Hey Victor' or a command anytime.";
+        } else {
+            setUserStoppedVoice(true);
+            if (liveSession != null && liveSession.isActive()) {
+                liveSession.stop("Always-On paused.");
+            }
+            if (voiceEngine != null && voiceEngine.isListening()) {
+                voiceEngine.cancelListening();
+            }
+            subtitle = "Always-On paused — tap MIC when you want to speak.";
+        }
         updateQuickButtons();
         pushStateToHud();
         if (handsFreeMode && (liveSession == null || !liveSession.isActive()) && !voiceEngine.isListening()) {
@@ -327,20 +354,100 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         pushStateToHud();
     }
 
-    private void scheduleTelemetryPush() {
-        uiHandler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                pushStateToHud();
-                uiHandler.postDelayed(this, 1200);
+    private void setUserStoppedVoice(boolean stopped) {
+        userStoppedVoice = stopped;
+        getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE)
+                .edit().putBoolean(VictorAssistantCore.KEY_USER_STOPPED_VOICE, stopped).apply();
+    }
+
+    private void enterOfflineMode(String reason) {
+        String cleanReason = (reason == null || reason.trim().isEmpty())
+                ? "Gemini connection unavailable." : reason.trim();
+        boolean newlyOffline = !offlineMode;
+        offlineMode = true;
+        status = "idle";
+        subtitle = "OFFLINE MODE (" + cleanReason + ") — Local voice & phone commands active.";
+        inputLevel = 0f;
+        updateQuickButtons();
+        pushStateToHud();
+
+        long now = System.currentTimeMillis();
+        if (newlyOffline || (now - lastOfflineAlertMs) > 60000L) {
+            lastOfflineAlertMs = now;
+            VictorOverlayService.notifyConnectionAlert(
+                    this,
+                    "VICTOR Gemini Connection Lost",
+                    cleanReason + " Local phone commands & offline voice remain active.");
+            if (!muted && newlyOffline) {
+                uiHandler.post(() -> speakLocalImmediate("Gemini connection lost. Switching to local offline mode, Sir."));
             }
-        }, 1200);
+        }
+        scheduleConnectivityRecovery();
+    }
+
+    private void scheduleConnectivityRecovery() {
+        if (recoveryScheduled || isFinishing()) {
+            return;
+        }
+        recoveryScheduled = true;
+        uiHandler.postDelayed(() -> {
+            recoveryScheduled = false;
+            if (isFinishing() || !offlineMode) {
+                return;
+            }
+            new Thread(() -> {
+                if (VictorAssistantCore.isNetworkAvailable(this)) {
+                    VictorLiveSession.resetCooldowns();
+                    offlineMode = false;
+                    consecutiveVoiceErrors = 0;
+                    VictorOverlayService.notifyConnectionAlert(
+                            this,
+                            "VICTOR Connection Restored",
+                            "Internet is back online — Gemini Live voice ready.");
+                    subtitle = "Connection restored — Gemini Live ready.";
+                    pushStateToHud();
+                    if (handsFreeMode && !userStoppedVoice && !muted && !isFinishing()
+                            && (liveSession == null || !liveSession.isActive())
+                            && (voiceEngine == null || !voiceEngine.isListening())) {
+                        uiHandler.post(this::startVoiceCapture);
+                    }
+                } else {
+                    scheduleConnectivityRecovery();
+                }
+            }, "victor-net-recovery").start();
+        }, 20000L);
+    }
+
+    private void speakLocalImmediate(String msg) {
+        if (tts == null || muted || msg == null || msg.trim().isEmpty()) {
+            return;
+        }
+        int seqSnap = utteranceSeq.incrementAndGet();
+        File wavFile = new File(getCacheDir(), "victor_dsp_" + seqSnap + ".wav");
+        speakLocalTtsFallback(msg, seqSnap, wavFile);
+    }
+
+    private void scheduleTelemetryPush() {
+        Thread telemetryThread = new Thread(() -> {
+            while (!isFinishing()) {
+                try {
+                    cachedTelemetry = VictorAssistantCore.getTelemetry(this);
+                    uiHandler.post(this::pushStateToHud);
+                    Thread.sleep(2000L);
+                } catch (InterruptedException e) {
+                    break;
+                } catch (Exception ignored) {
+                }
+            }
+        }, "victor-telemetry");
+        telemetryThread.setDaemon(true);
+        telemetryThread.start();
     }
 
     private String buildStateJson() {
         JSONObject state = new JSONObject();
         try {
-            JSONObject tel = VictorAssistantCore.getTelemetry(this);
+            JSONObject tel = cachedTelemetry;
             SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
             String aiProv = prefs.getString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini").toLowerCase(Locale.ROOT);
             String aiKey = prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, "").trim();
@@ -359,7 +466,8 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             state.put("always_on_top", alwaysOnTop);
             state.put("orb_locked", locked);
             state.put("auto_manage", autoManage);
-            state.put("link", VictorPcLinkClient.isPaired(this) ? "ONLINE · PC PAIRED" : "ONLINE");
+            state.put("link", offlineMode ? "OFFLINE · LOCAL"
+                    : (VictorPcLinkClient.isPaired(this) ? "ONLINE · PC PAIRED" : "ONLINE"));
             state.put("window_mode", windowMode);
             state.put("active_character", activeChar);
             state.put("voice", activeVoice);
@@ -425,15 +533,21 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         subtitle = newSubtitle;
         updateQuickButtons();
         pushStateToHud();
-        if ("idle".equals(newStatus) && handsFreeMode && !muted && !isFinishing()
-                && (newSubtitle == null || (!newSubtitle.contains("cancelled") && !newSubtitle.contains("Stopped")))) {
-            uiHandler.postDelayed(() -> {
-                if (handsFreeMode && !muted && !isFinishing()
-                        && (liveSession == null || !liveSession.isActive())
-                        && (voiceEngine == null || !voiceEngine.isListening())) {
-                    voiceEngine.startListening();
-                }
-            }, 320);
+        // NEVER blink/restart the mic in a tight 320ms loop on silence timeouts or errors.
+        // Only re-arm quiet local-gated wait after a normal completed silent check when healthy.
+        if ("idle".equals(newStatus) && handsFreeMode && !userStoppedVoice && !offlineMode && !muted && !isFinishing()) {
+            String msg = newSubtitle == null ? "" : newSubtitle;
+            boolean userCancelled = msg.contains("cancelled") || msg.contains("Stopped");
+            boolean noSpeechOrShort = msg.contains("No clear speech") || msg.contains("Audio too short") || msg.contains("not addressed");
+            if (!userCancelled && noSpeechOrShort) {
+                uiHandler.postDelayed(() -> {
+                    if (handsFreeMode && !userStoppedVoice && !offlineMode && !muted && !isFinishing()
+                            && (liveSession == null || !liveSession.isActive())
+                            && (voiceEngine == null || !voiceEngine.isListening())) {
+                        voiceEngine.startListening(true);
+                    }
+                }, 800L);
+            }
         }
     }
 
@@ -451,19 +565,21 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     @Override
     public void onTranscript(String transcript) {
+        consecutiveVoiceErrors = 0;
+        offlineMode = false;
         boolean inFollowup = System.currentTimeMillis() < followupUntilMs;
         if (handsFreeMode && !VictorAssistantCore.shouldEngageSpokenInput(transcript, inFollowup)) {
             subtitle = "Listening silently (not addressed to VICTOR).";
             pushStateToHud();
             uiHandler.postDelayed(() -> {
-                if (handsFreeMode && !muted && !isFinishing() && !voiceEngine.isListening()) {
-                    voiceEngine.startListening();
+                if (handsFreeMode && !userStoppedVoice && !offlineMode && !muted && !isFinishing() && !voiceEngine.isListening()) {
+                    voiceEngine.startListening(true);
                 }
-            }, 250);
+            }, 400L);
             return;
         }
         String cleanCmd = VictorAssistantCore.stripWakePrefix(transcript);
-        followupUntilMs = System.currentTimeMillis() + 12000L;
+        followupUntilMs = System.currentTimeMillis() + 10000L;
         status = "thinking";
         subtitle = "🎤 You: " + cleanCmd;
         pushStateToHud();
@@ -472,21 +588,23 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     @Override
     public void onAudioTurnResult(String heard, String cmd, String reply) {
+        consecutiveVoiceErrors = 0;
+        offlineMode = false;
         boolean inFollowup = System.currentTimeMillis() < followupUntilMs;
         String effectiveHeard = heard == null ? "" : heard.trim();
-        if (handsFreeMode && (cmd == null || cmd.trim().isEmpty())
-                && !VictorAssistantCore.shouldEngageSpokenInput(effectiveHeard, inFollowup)) {
+        // STRICT WAKE CHECK: NEVER bypass wake-word/directed check just because model filled cmd!
+        if (handsFreeMode && !VictorAssistantCore.shouldEngageSpokenInput(effectiveHeard, inFollowup)) {
             status = "idle";
             subtitle = "Listening silently (not addressed to VICTOR).";
             pushStateToHud();
             uiHandler.postDelayed(() -> {
-                if (handsFreeMode && !muted && !isFinishing() && !voiceEngine.isListening()) {
-                    voiceEngine.startListening();
+                if (handsFreeMode && !userStoppedVoice && !offlineMode && !muted && !isFinishing() && !voiceEngine.isListening()) {
+                    voiceEngine.startListening(true);
                 }
-            }, 250);
+            }, 400L);
             return;
         }
-        followupUntilMs = System.currentTimeMillis() + 12000L;
+        followupUntilMs = System.currentTimeMillis() + 10000L;
         String strippedHeard = VictorAssistantCore.stripWakePrefix(effectiveHeard);
         if (!strippedHeard.isEmpty() && handleLocalUiVoiceCommand(strippedHeard)) {
             return;
@@ -506,7 +624,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 spoken = VictorAssistantCore.executeNaturalCommand(this, strippedHeard);
             }
             final String finalSay = spoken;
-            followupUntilMs = System.currentTimeMillis() + 12000L;
+            followupUntilMs = System.currentTimeMillis() + 10000L;
             status = "speaking";
             subtitle = "VICTOR: " + finalSay;
             pushStateToHud();
@@ -516,25 +634,30 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     @Override
     public void onError(String message) {
-        status = "idle";
-        subtitle = message;
+        consecutiveVoiceErrors++;
         inputLevel = 0f;
+        String msg = message == null ? "Voice connection error." : message;
+        String low = msg.toLowerCase(Locale.ROOT);
+        boolean hardNetOrKey = low.contains("no internet") || low.contains("dns") || low.contains("invalid gemini")
+                || low.contains("api key") || low.contains("unavailable") || !VictorAssistantCore.isNetworkAvailable(this);
+        if (hardNetOrKey || consecutiveVoiceErrors >= 2) {
+            // Circuit breaker: stop blinking the mic endlessly, notify user, switch to local offline voice!
+            enterOfflineMode(msg);
+            return;
+        }
+        status = "idle";
+        subtitle = msg;
         updateQuickButtons();
         pushStateToHud();
-        if (handsFreeMode && !muted && !isFinishing()) {
-            uiHandler.postDelayed(() -> {
-                if (handsFreeMode && !muted && !isFinishing()
-                        && (liveSession == null || !liveSession.isActive())
-                        && (voiceEngine == null || !voiceEngine.isListening())) {
-                    voiceEngine.startListening();
-                }
-            }, 800);
-        }
     }
 
     // VictorLiveSession.Callback (real-time full-duplex WebSocket)
     @Override
     public void onLiveState(String newStatus, String newSubtitle) {
+        if ("listening".equals(newStatus) || "speaking".equals(newStatus)) {
+            consecutiveVoiceErrors = 0;
+            offlineMode = false;
+        }
         status = newStatus;
         subtitle = newSubtitle;
         updateQuickButtons();
@@ -563,13 +686,26 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     public void onLiveClosed(boolean fallbackRecommended, String reason) {
         inputLevel = 0f;
         outputLevel = 0f;
-        if (fallbackRecommended && !isFinishing() && !muted && voiceEngine != null && !voiceEngine.isListening()) {
-            status = "listening";
-            subtitle = "Switching to instant single-call voice mode…";
-            updateQuickButtons();
-            pushStateToHud();
-            uiHandler.post(() -> voiceEngine.startListening());
-            return;
+        if (fallbackRecommended && !isFinishing() && !muted && !userStoppedVoice) {
+            String low = reason == null ? "" : reason.toLowerCase(Locale.ROOT);
+            boolean hardFail = low.contains("no internet") || low.contains("dns") || low.contains("401")
+                    || low.contains("403") || low.contains("invalid") || !VictorAssistantCore.isNetworkAvailable(this);
+            if (hardFail) {
+                enterOfflineMode(reason);
+                return;
+            }
+            if (voiceEngine != null && !voiceEngine.isListening()) {
+                status = "listening";
+                subtitle = "Live paused (" + reason + ") — using quiet local-gate voice fallback.";
+                updateQuickButtons();
+                pushStateToHud();
+                VictorOverlayService.notifyConnectionAlert(
+                        this,
+                        "VICTOR Live Fallback Active",
+                        (reason == null ? "Live WS unavailable." : reason) + " Using quiet local-gate fallback.");
+                uiHandler.post(() -> voiceEngine.startListening(true));
+                return;
+            }
         }
         status = "idle";
         if (reason != null && !reason.isEmpty()) {
@@ -597,7 +733,9 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         final VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(activeChar);
         final File wavFile = new File(getCacheDir(), "victor_dsp_" + seqSnap + ".wav");
 
-        if (voiceEngine != null && voiceEngine.hasGeminiKey()) {
+        // Fast-path local on-device TTS when offline (zero 36-second API wait!).
+        if (!offlineMode && VictorAssistantCore.isNetworkAvailable(this)
+                && voiceEngine != null && voiceEngine.hasGeminiKey()) {
             new Thread(() -> {
                 if (voiceEngine.streamGeminiSpeech(spokenText, preset, this::handleTtsFallbackFinish)) {
                     return;
@@ -670,12 +808,12 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             status = "idle";
             updateQuickButtons();
             pushStateToHud();
-            if (handsFreeMode && !muted && !isFinishing()) {
+            if (handsFreeMode && !userStoppedVoice && !offlineMode && !muted && !isFinishing()) {
                 uiHandler.postDelayed(() -> {
-                    if (handsFreeMode && !voiceEngine.isListening() && !isFinishing()) {
-                        startVoiceCapture();
+                    if (handsFreeMode && !userStoppedVoice && !offlineMode && !voiceEngine.isListening() && !isFinishing()) {
+                        voiceEngine.startListening(true);
                     }
-                }, 420);
+                }, 600L);
             }
         }
     }
@@ -869,11 +1007,14 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             return;
         }
         if (liveSession != null && liveSession.isActive()) {
+            setUserStoppedVoice(true);
             liveSession.stop("Live session stopped.");
             return;
         }
         if (voiceEngine.isListening()) {
-            voiceEngine.startListening(); // Second tap ends utterance cleanly.
+            // Second tap during active REST capture sends utterance immediately; if silent, stops cleanly.
+            setUserStoppedVoice(true);
+            voiceEngine.cancelListening();
             return;
         }
         if (!voiceEngine.hasAudioTranscriptionProvider()) {
@@ -882,6 +1023,14 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             showApiKeyTestDialog();
             return;
         }
+        setUserStoppedVoice(false);
+        consecutiveVoiceErrors = 0;
+        VictorLiveSession.resetCooldowns();
+        if (!VictorAssistantCore.isNetworkAvailable(this)) {
+            enterOfflineMode("No internet connection detected.");
+            return;
+        }
+        offlineMode = false;
         if (liveSession != null && liveSession.hasGeminiKey() && !muted) {
             stopAllSpeech();
             boolean started = liveSession.start(VictorAudioDsp.resolvePreset(activeChar), handsFreeMode);
@@ -890,7 +1039,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 return;
             }
         }
-        voiceEngine.startListening();
+        voiceEngine.startListening(handsFreeMode);
     }
 
     private void toggleFloatingOrb() {
@@ -1021,16 +1170,29 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     private void runAutomationSelfTest() {
         VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
-        String msg;
+        boolean a11ySettingOn = VictorAccessibilityService.isEnabledInSettings(this);
+        String netType = VictorAssistantCore.getNetworkTypeLabel(this);
+        StringBuilder msg = new StringBuilder();
         if (acc == null) {
-            msg = "Accessibility Service is OFF.\n\nOn Android 13/14/15:\n1) Tap 'Unlock Restricted Settings' -> App Info -> ⋮ -> Allow restricted settings.\n2) Tap 'Accessibility Automation' and turn ON 'VICTOR System Automation'.";
+            if (a11ySettingOn) {
+                msg.append("Accessibility is ON in Settings, but Android killed/disconnected the binding!\n")
+                        .append("Fix: Toggle 'VICTOR System Automation' OFF then ON in Accessibility Settings, and set Battery to Unrestricted.\n\n");
+            } else {
+                msg.append("Accessibility Service is OFF.\n")
+                        .append("1) Unlock Restricted Settings -> App Info -> ⋮ -> Allow restricted settings.\n")
+                        .append("2) Enable 'VICTOR System Automation' in Accessibility Settings.\n\n");
+            }
         } else {
-            String summary = acc.readScreenSummary();
-            msg = "Accessibility Service is LIVE!\n\nScreen read test:\n" + summary;
+            msg.append("Accessibility Service is LIVE!\n\nScreen read test:\n")
+                    .append(acc.readScreenSummary()).append("\n\n");
         }
+        msg.append("Network: ").append(netType)
+                .append(offlineMode ? " (Offline/Local Fallback)" : " (Online)").append("\n")
+                .append("Live WS Active: ").append(liveSession != null && liveSession.isActive() ? "YES" : "NO").append("\n\n")
+                .append(VictorAssistantCore.getSystemPropertiesReport(this));
         new AlertDialog.Builder(this)
-                .setTitle("Automation Self-Test")
-                .setMessage(msg)
+                .setTitle("Automation & System Self-Test")
+                .setMessage(msg.toString())
                 .setPositiveButton("Open Permissions", (d, w) -> showSystemAccessDialog())
                 .setNegativeButton("OK", null)
                 .show();
@@ -1062,7 +1224,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         boolean locked = VictorOverlayService.isOrbLocked(this);
         boolean autoOn = VictorMobileAutopilot.isEnabled(this);
         String[] options = new String[]{
-                "API Key & Test (Gemini)",
+                "API Key & Test (Gemini REST + Live WS)",
                 "Permissions & System Access (Interactive)",
                 "Unlock Restricted Settings (Android 13+ App Info)",
                 "Full-Screen Immersive Orb Mode",
@@ -1070,14 +1232,14 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 "Center Orb at Top-Middle",
                 autoOn ? "Pause Auto-Manage Mobile Tasks (ON)" : "Enable Auto-Manage Mobile Tasks (OFF)",
                 "View Mobile Tasks & Auto-Reply Drafts",
-                "Run Live Automation Self-Test",
+                "Run Live Automation & System Self-Test",
                 "MCP Servers & Plugins (JSON Import / Test)",
                 "Pair with PC VICTOR (6-Digit Security Code)",
                 "Run Network Port / HTTP Security Scan",
                 "Open Neural Architecture 3D Viewer"
         };
         new AlertDialog.Builder(this)
-                .setTitle("VICTOR v5.4.4 Controls")
+                .setTitle("VICTOR v5.5.0 Controls")
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
                         case 0:
@@ -1286,13 +1448,17 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 resultTxt.setText("Testing API key across active Gemini models…");
                 testBtn.setEnabled(false);
                 new Thread(() -> {
+                    VictorLiveSession.resetCooldowns();
                     String out = VictorAssistantCore.testGeminiApiKey(MainActivity.this, keyToTest);
                     boolean ok = out.startsWith("OK:");
+                    String liveOut = ok ? ("\n" + VictorLiveSession.testLiveEndpoint(keyToTest)) : "";
                     uiHandler.post(() -> {
                         testBtn.setEnabled(true);
                         resultTxt.setTextColor(Color.parseColor(ok ? "#10B981" : "#EF4444"));
-                        resultTxt.setText(out);
+                        resultTxt.setText(out + liveOut);
                         if (ok) {
+                            offlineMode = false;
+                            consecutiveVoiceErrors = 0;
                             prefs.edit()
                                     .putString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini")
                                     .putString(VictorAssistantCore.KEY_AI_MODEL, "")
@@ -1300,7 +1466,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                                     .putString(VictorAssistantCore.KEY_AI_API_KEY, keyToTest)
                                     .putString(VictorAssistantCore.KEY_GEMINI_API_KEY, keyToTest)
                                     .apply();
-                            subtitle = "API key verified & saved — ready to listen.";
+                            subtitle = "API key verified (" + (liveOut.contains("OK") ? "REST + Live WS" : "REST ready") + ").";
                             pushStateToHud();
                         }
                     });
@@ -1440,28 +1606,51 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     @Override
     protected void onPause() {
         super.onPause();
-        if (handsFreeMode && VictorOverlayService.isRunning()
-                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        final boolean shouldHandOff = handsFreeMode && !userStoppedVoice && !offlineMode && !muted
+                && VictorOverlayService.isRunning()
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        micHandoffExecutor.execute(() -> {
+            if (voiceEngine != null && voiceEngine.isListening()) {
+                voiceEngine.cancelListening();
+            }
             if (liveSession != null && liveSession.isActive()) {
                 liveSession.stop("Handed off to background orb.");
             }
-            uiHandler.postDelayed(() -> VictorOverlayService.startBackgroundVoice(this), 150L);
-        }
+            if (shouldHandOff) {
+                try { Thread.sleep(180L); } catch (InterruptedException ignored) {}
+                VictorOverlayService.startBackgroundVoice(this);
+            }
+        });
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (VictorOverlayService.isBackgroundVoiceActive()) {
-            VictorOverlayService.stopBackgroundVoice();
-            if (handsFreeMode) {
-                uiHandler.postDelayed(this::startVoiceCapture, 200L);
+        userStoppedVoice = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE)
+                .getBoolean(VictorAssistantCore.KEY_USER_STOPPED_VOICE, false);
+        micHandoffExecutor.execute(() -> {
+            boolean bgWasActive = VictorOverlayService.isBackgroundVoiceActive();
+            if (bgWasActive) {
+                VictorOverlayService.stopBackgroundVoice();
+                try { Thread.sleep(180L); } catch (InterruptedException ignored) {}
             }
-        }
+            if ((bgWasActive || (handsFreeMode && !userStoppedVoice))
+                    && !offlineMode && !muted && !isFinishing()
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    && voiceEngine != null && voiceEngine.hasAudioTranscriptionProvider()) {
+                uiHandler.post(() -> {
+                    if ((liveSession == null || !liveSession.isActive())
+                            && (voiceEngine == null || !voiceEngine.isListening())) {
+                        startVoiceCapture();
+                    }
+                });
+            }
+        });
     }
 
     @Override
     protected void onDestroy() {
+        micHandoffExecutor.shutdownNow();
         if (liveSession != null) {
             liveSession.stop("Activity closed.");
         }
@@ -1545,6 +1734,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
         @JavascriptInterface
         public void interrupt() {
+            setUserStoppedVoice(true);
             if (liveSession != null) {
                 liveSession.stop("Stopped.");
             }

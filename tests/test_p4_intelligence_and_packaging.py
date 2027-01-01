@@ -183,8 +183,8 @@ def test_packaging_and_web_hygiene():
     assert 'namespace = "com.victor.assistant"' in gradle
     assert 'applicationId = "com.victor.assistant"' in gradle
     assert 'package="com.victor.assistant"' in manifest
-    assert 'versionCode = 16' in gradle and 'android:versionCode="16"' in manifest
-    assert 'versionName = "5.4.4"' in gradle and 'android:versionName="5.4.4"' in manifest
+    assert 'versionCode = 17' in gradle and 'android:versionCode="17"' in manifest
+    assert 'versionName = "5.5.0"' in gradle and 'android:versionName="5.5.0"' in manifest
 
     apk_sh = (ROOT / "packaging" / "android" / "build_apk.sh").read_text(encoding="utf-8")
     assert "victorandroid" not in apk_sh

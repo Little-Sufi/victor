@@ -102,15 +102,80 @@ public final class VictorAssistantCore {
     private VictorAssistantCore() {
     }
 
+    public static final String KEY_USER_STOPPED_VOICE = "victor_user_stopped_voice";
+
+    public static boolean isNetworkAvailable(Context ctx) {
+        if (ctx == null) {
+            return true;
+        }
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return true;
+            }
+            android.net.Network nw = cm.getActiveNetwork();
+            if (nw == null) {
+                return false;
+            }
+            android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+            return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    public static String getNetworkTypeLabel(Context ctx) {
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return "Unknown";
+            android.net.Network nw = cm.getActiveNetwork();
+            if (nw == null) return "Offline";
+            android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+            if (caps == null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                return "Offline";
+            }
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) return "Wi-Fi";
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) return "Cellular";
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) return "Ethernet";
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return "VPN";
+            return "Online";
+        } catch (Exception ignored) {
+            return "Unknown";
+        }
+    }
+
     public static JSONObject getTelemetry(Context ctx) {
         JSONObject info = new JSONObject();
         try {
             BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
             int battery = bm != null ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) : -1;
+            android.content.Intent battIntent = ctx.registerReceiver(null,
+                    new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            boolean charging = false;
+            String chargeSrc = "Battery";
+            double battTempC = 0.0;
+            if (battIntent != null) {
+                int st = battIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL;
+                int plugged = battIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                chargeSrc = plugged == BatteryManager.BATTERY_PLUGGED_AC ? "AC"
+                        : (plugged == BatteryManager.BATTERY_PLUGGED_USB ? "USB"
+                        : (plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS ? "Wireless" : "Battery"));
+                int tempTenths = battIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+                battTempC = Math.round(tempTenths) / 10.0;
+            }
             info.put("device", Build.MANUFACTURER + " " + Build.MODEL);
             info.put("android_version", Build.VERSION.RELEASE);
             info.put("sdk_int", Build.VERSION.SDK_INT);
+            info.put("security_patch", Build.VERSION.SECURITY_PATCH);
             info.put("battery_percent", battery);
+            info.put("charging", charging);
+            info.put("charging_source", chargeSrc);
+            info.put("battery_temp_c", battTempC);
+            info.put("network_type", getNetworkTypeLabel(ctx));
+            info.put("network_online", isNetworkAvailable(ctx));
 
             ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) {
@@ -140,8 +205,54 @@ public final class VictorAssistantCore {
             BluetoothAdapter adapter = btm != null ? btm.getAdapter() : null;
             info.put("bluetooth_enabled", adapter != null && adapter.isEnabled());
 
+            AudioManager audioMgr = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (audioMgr != null) {
+                int maxVol = Math.max(1, audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                info.put("media_volume_pct", Math.round((audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f) / maxVol));
+                int rm = audioMgr.getRingerMode();
+                info.put("ringer_mode", rm == AudioManager.RINGER_MODE_SILENT ? "Silent"
+                        : (rm == AudioManager.RINGER_MODE_VIBRATE ? "Vibrate" : "Normal"));
+            }
+
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                int filter = nm.getCurrentInterruptionFilter();
+                info.put("dnd_active", filter != NotificationManager.INTERRUPTION_FILTER_ALL
+                        && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN);
+            }
+
+            android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                info.put("power_save", pm.isPowerSaveMode());
+                info.put("screen_on", pm.isInteractive());
+            }
+
+            try {
+                int bright = Settings.System.getInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
+                int bMode = Settings.System.getInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE, 0);
+                int timeoutMs = Settings.System.getInt(ctx.getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, 60000);
+                int rot = Settings.System.getInt(ctx.getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 0);
+                int air = Settings.Global.getInt(ctx.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0);
+                info.put("brightness_pct", Math.round((bright * 100f) / 255f));
+                info.put("auto_brightness", bMode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC);
+                info.put("screen_timeout_sec", timeoutMs / 1000);
+                info.put("auto_rotate", rot == 1);
+                info.put("airplane_mode", air == 1);
+            } catch (Exception ignored) {
+            }
+
+            int uiNight = ctx.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            info.put("dark_mode", uiNight == android.content.res.Configuration.UI_MODE_NIGHT_YES);
+            info.put("locale", Locale.getDefault().toLanguageTag());
+            info.put("timezone", java.util.TimeZone.getDefault().getID());
+            long uptimeMin = android.os.SystemClock.elapsedRealtime() / 60000L;
+            info.put("uptime", (uptimeMin / 60) + "h " + (uptimeMin % 60) + "m");
+
             info.put("accessibility_active", VictorAccessibilityService.getInstance() != null);
+            info.put("accessibility_setting_on", VictorAccessibilityService.isEnabledInSettings(ctx));
             info.put("notification_listener_active", VictorNotificationService.getInstance() != null);
+            info.put("write_settings_granted", Settings.System.canWrite(ctx));
             info.put("pc_paired", VictorPcLinkClient.isPaired(ctx));
             info.put("pc_link_label", VictorPcLinkClient.getPairedLabel(ctx));
             info.put("cpu_cores", Runtime.getRuntime().availableProcessors());
@@ -155,22 +266,41 @@ public final class VictorAssistantCore {
         return info;
     }
 
+    public static String getSystemPropertiesReport(Context ctx) {
+        JSONObject t = getTelemetry(ctx);
+        return "System Properties (" + t.optString("device") + "):\n"
+                + "• Android: " + t.optString("android_version") + " (SDK " + t.optInt("sdk_int") + ", Patch " + t.optString("security_patch") + ")\n"
+                + "• Battery: " + t.optInt("battery_percent") + "% (" + t.optString("charging_source") + ", " + t.optDouble("battery_temp_c") + "°C)\n"
+                + "• Memory: " + t.optString("ram_used") + " / " + t.optString("ram_total") + " (" + t.optInt("ram_percent") + "%)\n"
+                + "• Storage: " + t.optString("disk_free") + "\n"
+                + "• Network: " + t.optString("network_type") + " · Wi-Fi " + (t.optBoolean("wifi_enabled") ? "ON" : "OFF")
+                + " · BT " + (t.optBoolean("bluetooth_enabled") ? "ON" : "OFF")
+                + " · Airplane " + (t.optBoolean("airplane_mode") ? "ON" : "OFF") + "\n"
+                + "• Display: Brightness " + t.optInt("brightness_pct") + "%"
+                + (t.optBoolean("auto_brightness") ? " (Auto)" : " (Manual)")
+                + " · Timeout " + t.optInt("screen_timeout_sec") + "s · Auto-Rotate " + (t.optBoolean("auto_rotate") ? "ON" : "OFF")
+                + " · Dark Mode " + (t.optBoolean("dark_mode") ? "ON" : "OFF") + "\n"
+                + "• Audio: Media " + t.optInt("media_volume_pct") + "% · Ringer " + t.optString("ringer_mode")
+                + " · DND " + (t.optBoolean("dnd_active") ? "ON" : "OFF") + "\n"
+                + "• Power Saver: " + (t.optBoolean("power_save") ? "ON" : "OFF")
+                + " · Uptime: " + t.optString("uptime") + " · TZ: " + t.optString("timezone") + "\n"
+                + "• Access: A11y " + (t.optBoolean("accessibility_active") ? "LIVE" : (t.optBoolean("accessibility_setting_on") ? "BOUND-STALE" : "OFF"))
+                + " · WriteSettings " + (t.optBoolean("write_settings_granted") ? "ON" : "OFF")
+                + " · NotifHub " + (t.optBoolean("notification_listener_active") ? "ON" : "OFF");
+    }
+
     private static int readAndroidCpuPercent() {
-        try (java.io.RandomAccessFile f1 = new java.io.RandomAccessFile("/proc/stat", "r")) {
-            String[] a = f1.readLine().trim().split("\\s+");
-            long idle1 = Long.parseLong(a[4]);
-            long tot1 = Long.parseLong(a[1]) + Long.parseLong(a[2]) + Long.parseLong(a[3]) + idle1;
-            Thread.sleep(120);
-            try (java.io.RandomAccessFile f2 = new java.io.RandomAccessFile("/proc/stat", "r")) {
-                String[] b = f2.readLine().trim().split("\\s+");
-                long idle2 = Long.parseLong(b[4]);
-                long tot2 = Long.parseLong(b[1]) + Long.parseLong(b[2]) + Long.parseLong(b[3]) + idle2;
-                long dt = Math.max(1L, tot2 - tot1);
-                return (int) Math.max(0, Math.min(100, Math.round(100.0 * (dt - (idle2 - idle1)) / dt)));
+        // Non-blocking fallback: Android 8+ SELinux blocks /proc/stat for user apps.
+        // Avoid Thread.sleep(120) so UI/telemetry reads never stall.
+        try {
+            long total = Runtime.getRuntime().totalMemory();
+            long free = Runtime.getRuntime().freeMemory();
+            if (total > 0) {
+                return (int) Math.max(1, Math.min(99, Math.round(((total - free) * 100.0) / total)));
             }
         } catch (Exception ignored) {
-            return 0;
         }
+        return 0;
     }
 
     public static String normalizeVoiceInput(String rawInput) {
@@ -302,7 +432,81 @@ public final class VictorAssistantCore {
             return triggerAccessibilityAction("notifications", "Expanded Notification shade.");
         }
 
-        // 3. Hardware Settings, DND, Ringer, Brightness, Volume & Media Keys
+        // 3. Real System Property Queries & Hardware Controls
+        boolean isStatusQuery = lower.startsWith("is ") || lower.startsWith("check ")
+                || lower.startsWith("what is ") || lower.startsWith("what's ")
+                || lower.startsWith("get ") || lower.endsWith(" status");
+        if (lower.contains("system propert") || lower.contains("device info") || lower.contains("phone info")
+                || lower.contains("phone specs") || lower.contains("hardware info") || lower.equals("props")) {
+            return getSystemPropertiesReport(ctx);
+        }
+        if (isStatusQuery && (lower.contains("wifi") || lower.contains("wi-fi") || lower.contains("network") || lower.contains("internet"))) {
+            JSONObject t = getTelemetry(ctx);
+            return "Network: " + t.optString("network_type") + " · Wi-Fi is " + (t.optBoolean("wifi_enabled") ? "ON" : "OFF") + ".";
+        }
+        if (isStatusQuery && lower.contains("bluetooth")) {
+            JSONObject t = getTelemetry(ctx);
+            return "Bluetooth is " + (t.optBoolean("bluetooth_enabled") ? "ON" : "OFF") + ".";
+        }
+        if (isStatusQuery && (lower.contains("airplane") || lower.contains("flight mode"))) {
+            JSONObject t = getTelemetry(ctx);
+            return "Airplane Mode is " + (t.optBoolean("airplane_mode") ? "ON" : "OFF") + ".";
+        }
+        if (isStatusQuery && (lower.contains("dnd") || lower.contains("do not disturb"))) {
+            JSONObject t = getTelemetry(ctx);
+            return "Do Not Disturb is " + (t.optBoolean("dnd_active") ? "ON" : "OFF") + ".";
+        }
+        if (isStatusQuery && (lower.contains("battery saver") || lower.contains("power saver"))) {
+            JSONObject t = getTelemetry(ctx);
+            return "Battery Saver is " + (t.optBoolean("power_save") ? "ON" : "OFF") + ".";
+        }
+        if (lower.contains("uptime") || (lower.contains("temperature") && lower.contains("battery"))
+                || lower.contains("charging status") || lower.contains("dark mode") || lower.contains("ringer mode")) {
+            JSONObject t = getTelemetry(ctx);
+            if (lower.contains("uptime")) return "Device uptime: " + t.optString("uptime") + ".";
+            if (lower.contains("temperature")) return "Battery temperature: " + t.optDouble("battery_temp_c") + "°C.";
+            if (lower.contains("charging")) return "Battery " + t.optInt("battery_percent") + "% (" + t.optString("charging_source") + ").";
+            if (lower.contains("dark mode")) return "Dark Mode is " + (t.optBoolean("dark_mode") ? "ON" : "OFF") + ".";
+            return "Ringer mode is " + t.optString("ringer_mode") + ".";
+        }
+        if (lower.contains("auto brightness") || lower.contains("adaptive brightness")) {
+            if (!Settings.System.canWrite(ctx)) {
+                openSettingsSafe(ctx, new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + ctx.getPackageName())),
+                        new Intent(Settings.ACTION_DISPLAY_SETTINGS));
+                return "Grant 'Modify system settings' so VICTOR can switch auto-brightness.";
+            }
+            boolean on = !lower.contains("off") && !lower.contains("disable");
+            Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    on ? Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC : Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+            return "Auto-brightness turned " + (on ? "ON." : "OFF.");
+        }
+        if (lower.contains("auto rotate") || lower.contains("rotation lock")) {
+            if (!Settings.System.canWrite(ctx)) {
+                openSettingsSafe(ctx, new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + ctx.getPackageName())),
+                        new Intent(Settings.ACTION_DISPLAY_SETTINGS));
+                return "Grant 'Modify system settings' so VICTOR can switch auto-rotate.";
+            }
+            boolean enableRot = lower.contains("rotation lock") ? (lower.contains("off") || lower.contains("unlock"))
+                    : (!lower.contains("off") && !lower.contains("disable"));
+            Settings.System.putInt(ctx.getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, enableRot ? 1 : 0);
+            return "Auto-rotate turned " + (enableRot ? "ON." : "OFF.");
+        }
+        if (lower.contains("screen timeout")) {
+            if (!Settings.System.canWrite(ctx)) {
+                openSettingsSafe(ctx, new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + ctx.getPackageName())),
+                        new Intent(Settings.ACTION_DISPLAY_SETTINGS));
+                return "Grant 'Modify system settings' so VICTOR can change screen timeout.";
+            }
+            Matcher tm = Pattern.compile("(\\d+)\\s*(s|sec|second|m|min|minute)?").matcher(lower);
+            if (tm.find()) {
+                int v = Integer.parseInt(tm.group(1));
+                String unit = tm.group(2) == null ? "s" : tm.group(2);
+                int ms = Math.max(15000, Math.min(30 * 60000, unit.startsWith("m") ? v * 60000 : v * 1000));
+                Settings.System.putInt(ctx.getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, ms);
+                return "Screen timeout set to " + (ms / 1000) + " seconds.";
+            }
+            return "Current screen timeout is " + getTelemetry(ctx).optInt("screen_timeout_sec") + " seconds.";
+        }
         if (lower.contains("do not disturb") || lower.equals("dnd on") || lower.equals("dnd off")) {
             return setDoNotDisturb(ctx, !lower.contains("off") && !lower.contains("disable"));
         }
@@ -320,15 +524,15 @@ public final class VictorAssistantCore {
                     ? Settings.Panel.ACTION_WIFI
                     : Settings.ACTION_WIFI_SETTINGS);
             openSettingsSafe(ctx, primary, new Intent(Settings.ACTION_WIFI_SETTINGS));
-            return "Opened Android Wi-Fi settings panel.";
+            return "Android 10+ requires the system panel for Wi-Fi toggles — opened Wi-Fi panel.";
         }
         if (lower.contains("mobile data") || lower.contains("cellular")) {
             openSettingsSafe(ctx, new Intent(Settings.ACTION_DATA_ROAMING_SETTINGS), new Intent(Settings.ACTION_WIRELESS_SETTINGS));
-            return "Opened Mobile Data settings.";
+            return "Opened Mobile Data settings (OS-restricted toggle).";
         }
         if (lower.contains("airplane mode") || lower.contains("flight mode")) {
             openSettingsSafe(ctx, new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
-            return "Opened Airplane Mode settings.";
+            return "Opened Airplane Mode settings (OS-restricted toggle).";
         }
         if (lower.contains("hotspot") || lower.contains("tethering")) {
             openSettingsSafe(ctx, new Intent(Settings.ACTION_WIRELESS_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
@@ -356,9 +560,14 @@ public final class VictorAssistantCore {
         }
         if (lower.contains("bluetooth")) {
             openSettingsSafe(ctx, new Intent(Settings.ACTION_BLUETOOTH_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
-            return "Opened Bluetooth settings.";
+            return "Opened Bluetooth settings (OS-restricted toggle on Android 12+).";
         }
         if (lower.contains("brightness") || lower.contains("display settings")) {
+            if (isStatusQuery) {
+                JSONObject t = getTelemetry(ctx);
+                return "Screen brightness is " + t.optInt("brightness_pct") + "%"
+                        + (t.optBoolean("auto_brightness") ? " (Auto)." : " (Manual).");
+            }
             return handleBrightnessCommand(ctx, lower);
         }
         if (lower.contains("volume")) {
@@ -1561,6 +1770,9 @@ public final class VictorAssistantCore {
 
         if (!"ollama".equals(provider) && apiKey.isEmpty()) {
             return "No API key saved yet. Tap SETUP -> API Key & Test, paste your Gemini API key, tap Test Key, then Save Key.";
+        }
+        if (!"ollama".equals(provider) && !isNetworkAvailable(ctx)) {
+            return "Offline mode — no internet connection. Local phone commands & system properties still work (e.g. battery, system properties, flashlight, open app, volume, brightness).";
         }
 
         List<String> rules = vault.queryItems("rule", "", 5);

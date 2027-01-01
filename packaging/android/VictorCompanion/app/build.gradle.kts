@@ -11,8 +11,8 @@ android {
         applicationId = "com.victor.assistant"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "5.4.4"
+        versionCode = 17
+        versionName = "5.5.0"
     }
 
     compileOptions {
