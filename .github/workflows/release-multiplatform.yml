@@ -114,7 +114,7 @@ jobs:
       - name: Check Android Gradle config alignment
         run: |
           grep -q 'applicationId = "com.victor.assistant"' packaging/android/VictorCompanion/app/build.gradle.kts
-          grep -q 'versionName = "5.0.0"' packaging/android/VictorCompanion/app/build.gradle.kts
+          grep -q 'versionName = "5.1.0"' packaging/android/VictorCompanion/app/build.gradle.kts
       - name: Build & sign APK when signing secret is present
         if: env.VICTOR_KEYSTORE_PASSWORD != ''
         env:
@@ -122,3 +122,11 @@ jobs:
         run: |
           chmod +x packaging/android/build_apk.sh
           ./packaging/android/build_apk.sh
+      - name: Upload signed APK artifact
+        if: env.VICTOR_KEYSTORE_PASSWORD != ''
+        env:
+          VICTOR_KEYSTORE_PASSWORD: ${{ secrets.VICTOR_KEYSTORE_PASSWORD }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: victor-android-apk
+          path: dist/android/victor-assistant.apk
