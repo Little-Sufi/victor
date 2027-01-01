@@ -3,6 +3,17 @@
   "active_character": "optimus_prime",
   "audio_dsp_effect": "metallic_bass",
   "camera_monitoring_fps": 1.0,
+  "voice": {
+    "always_listen": true,
+    "directed_speech_only": true,
+    "wake_phrase": "hey victor",
+    "followup_window_seconds": 12,
+    "target_response_ms": 1500,
+    "max_response_ms": 2000,
+    "live_model": "gemini-live-1",
+    "speech_rate": 1.06,
+    "interruption_barge_in": true
+  },
   "description": "Default persistent voice, persona, and capability profile for VICTOR. Optimus Prime is permanently set as the primary default.",
   "autonomy": {
     "mode": "supervised",

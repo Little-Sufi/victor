@@ -104,10 +104,38 @@ BUILTIN_PLUGINS: tuple[PluginSpec, ...] = (
     PluginSpec("vercel", "Vercel", "dev_cloud", "Inspect deployments, build logs & preview URLs across projects.", ("deployments.read", "logs.tail"), ("VERCEL_TOKEN",), "", "api_key", "medium"),
     PluginSpec("docker_host", "Docker Engine", "dev_cloud", "Inspect local containers, logs, resource usage & safe compose checks.", ("containers.list", "logs.read", "health.check"), (), "", "local", "medium"),
 
-    # Data & Ops (3)
+    # Data & Ops (8)
     PluginSpec("brave_search", "Brave Search", "data_automation", "Live web, news & technical documentation search.", ("web.search", "news.search"), ("BRAVE_API_KEY",), "brave-search", "api_key", "low"),
     PluginSpec("postgresql", "PostgreSQL", "data_automation", "Inspect schemas, analyze read-only SQL queries & operational metrics.", ("schema.inspect", "sql.read"), ("POSTGRES_URL",), "postgres-mcp", "api_key", "medium"),
     PluginSpec("home_assistant", "Home Assistant", "data_automation", "Orchestrate local smart-home devices, presence scenes & sensor alerts.", ("devices.control", "scenes.run"), ("HOME_ASSISTANT_URL", "HOME_ASSISTANT_TOKEN"), "", "api_key", "medium"),
+    PluginSpec("victor_mobile", "VICTOR Android Bridge", "data_automation", "Connect directly to the Android phone MCP JSON-RPC 2.0 server for full 12-tool mobile device control.", ("mobile.command", "mobile.telemetry", "mobile.ui_tree", "mobile.tap", "mobile.notifications", "mobile.apps"), (), "victor-mobile", "local", "low"),
+    PluginSpec("n8n", "n8n Automation", "data_automation", "Trigger self-hosted workflows, inspect execution logs & chain multi-app automations.", ("workflows.trigger", "executions.read"), ("N8N_API_URL", "N8N_API_KEY"), "", "api_key", "medium"),
+    PluginSpec("zapier", "Zapier", "data_automation", "Trigger cloud zaps and sync webhooks across thousands of SaaS apps.", ("webhooks.trigger", "zaps.list"), ("ZAPIER_NLA_API_KEY",), "", "api_key", "medium"),
+    PluginSpec("firecrawl", "Firecrawl", "data_automation", "Crawl, scrape & convert dynamic websites into clean structured markdown.", ("web.crawl", "web.extract"), ("FIRECRAWL_API_KEY",), "fetch", "api_key", "low"),
+    PluginSpec("sequential_thinking", "Sequential Thinking", "data_automation", "Multi-step structured reasoning & verification chains for complex tasks.", ("reasoning.plan", "reasoning.verify"), (), "sequential-thinking", "local", "low"),
+
+    # Additional Creator & Video (2)
+    PluginSpec("elevenlabs", "ElevenLabs", "media_creator", "Optional ultra-expressive voice synthesis, sound effects & voice cloning hooks.", ("audio.synthesize", "sfx.generate"), ("ELEVENLABS_API_KEY",), "", "api_key", "low"),
+    PluginSpec("adobe_premiere", "Adobe Premiere Pro", "media_creator", "Automate local project timelines, sequences, markers & media export queues.", ("timeline.edit", "markers.add", "export.queue"), (), "", "local", "low"),
+
+    # Additional Comms & Productivity (7)
+    PluginSpec("obsidian", "Obsidian Vault", "comms_productivity", "Read, search, link & append markdown notes inside local knowledge vaults.", ("notes.search", "notes.create", "notes.link"), (), "filesystem", "local", "low"),
+    PluginSpec("asana", "Asana", "comms_productivity", "Manage projects, tasks, due dates & team status digests.", ("tasks.list", "tasks.create", "status.draft"), ("ASANA_ACCESS_TOKEN",), "", "api_key", "low"),
+    PluginSpec("trello", "Trello", "comms_productivity", "Organize boards, lists, cards & checklist automations.", ("boards.read", "cards.manage"), ("TRELLO_API_KEY", "TRELLO_TOKEN"), "", "api_key", "low"),
+    PluginSpec("clickup", "ClickUp", "comms_productivity", "Track sprints, docs, goals & automated task assignments.", ("tasks.manage", "sprints.read"), ("CLICKUP_API_KEY",), "", "api_key", "low"),
+    PluginSpec("dropbox", "Dropbox", "comms_productivity", "Search, organize, share & back up cloud workspace files.", ("files.search", "files.upload"), ("DROPBOX_ACCESS_TOKEN",), "", "oauth2", "medium"),
+    PluginSpec("zendesk", "Zendesk", "comms_productivity", "Triage support tickets, classify sentiment & draft customer replies.", ("tickets.triage", "replies.draft"), ("ZENDESK_SUBDOMAIN", "ZENDESK_API_TOKEN"), "", "api_key", "medium"),
+    PluginSpec("salesforce", "Salesforce", "comms_productivity", "Query leads, opportunities, accounts & stage executive follow-ups.", ("crm.query", "deals.draft"), ("SALESFORCE_INSTANCE_URL", "SALESFORCE_ACCESS_TOKEN"), "", "oauth2", "high"),
+
+    # Additional Dev & Cloud (8)
+    PluginSpec("playwright", "Playwright Browser", "dev_cloud", "Headless & headed live browser automation, DOM inspection & screenshot capture.", ("browser.navigate", "browser.click", "browser.type", "browser.screenshot"), (), "playwright", "local", "medium"),
+    PluginSpec("gitlab", "GitLab", "dev_cloud", "Manage repositories, merge requests, pipelines & issue triage.", ("repos.read", "mrs.review", "ci.logs"), ("GITLAB_PERSONAL_ACCESS_TOKEN",), "gitlab", "api_key", "medium"),
+    PluginSpec("supabase", "Supabase", "dev_cloud", "Inspect Postgres schemas, Edge Functions, auth users & storage buckets.", ("db.query", "functions.list", "logs.read"), ("SUPABASE_ACCESS_TOKEN",), "supabase", "api_key", "high"),
+    PluginSpec("sentry", "Sentry", "dev_cloud", "Monitor production crashes, stack traces, regressions & error spikes.", ("issues.list", "events.analyze"), ("SENTRY_AUTH_TOKEN",), "sentry", "api_key", "medium"),
+    PluginSpec("aws", "AWS Cloud", "dev_cloud", "Audit EC2/S3/Lambda/IAM posture & monitor cloud billing alerts.", ("resources.list", "billing.read", "security.audit"), ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"), "", "api_key", "high"),
+    PluginSpec("gcp", "Google Cloud", "dev_cloud", "Inspect Cloud Run services, Firestore, logs & IAM posture.", ("services.list", "logs.read", "security.audit"), ("GOOGLE_APPLICATION_CREDENTIALS",), "", "oauth2", "high"),
+    PluginSpec("netlify", "Netlify", "dev_cloud", "Track site deploys, build logs & preview branches.", ("deploys.list", "logs.read"), ("NETLIFY_AUTH_TOKEN",), "", "api_key", "medium"),
+    PluginSpec("mongodb", "MongoDB", "dev_cloud", "Inspect collections, indexes & run read-only aggregation queries.", ("collections.list", "docs.find"), ("MONGODB_URI",), "", "api_key", "medium"),
 )
 
 _HIGH_RISK_EVENT_KEYWORDS = (
