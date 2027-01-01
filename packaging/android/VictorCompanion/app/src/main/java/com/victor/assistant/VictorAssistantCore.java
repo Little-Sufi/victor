@@ -272,46 +272,46 @@ public final class VictorAssistantCore {
             return setRingerMode(ctx, AudioManager.RINGER_MODE_NORMAL, "Phone ringer set to Normal mode.");
         }
         if (lower.contains("wifi") || lower.contains("wi-fi")) {
-            Intent panel = new Intent(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            Intent primary = new Intent(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     ? Settings.Panel.ACTION_WIFI
-                    : Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(panel);
+                    : Settings.ACTION_WIFI_SETTINGS);
+            openSettingsSafe(ctx, primary, new Intent(Settings.ACTION_WIFI_SETTINGS));
             return "Opened Android Wi-Fi settings panel.";
         }
         if (lower.contains("mobile data") || lower.contains("cellular")) {
-            ctx.startActivity(new Intent(Settings.ACTION_DATA_ROAMING_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openSettingsSafe(ctx, new Intent(Settings.ACTION_DATA_ROAMING_SETTINGS), new Intent(Settings.ACTION_WIRELESS_SETTINGS));
             return "Opened Mobile Data settings.";
         }
         if (lower.contains("airplane mode") || lower.contains("flight mode")) {
-            ctx.startActivity(new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openSettingsSafe(ctx, new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
             return "Opened Airplane Mode settings.";
         }
         if (lower.contains("hotspot") || lower.contains("tethering")) {
-            ctx.startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openSettingsSafe(ctx, new Intent(Settings.ACTION_WIRELESS_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
             return "Opened Hotspot & Wireless settings.";
         }
         if (lower.contains("location settings") || lower.contains("turn on gps") || lower.contains("gps settings")) {
-            ctx.startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openSettingsSafe(ctx, new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
             return "Opened Location / GPS settings.";
         }
         if (lower.contains("battery saver") || lower.contains("power saver")) {
-            ctx.startActivity(new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openSettingsSafe(ctx, new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
             return "Opened Battery Saver settings.";
         }
         if (lower.contains("sound settings")) {
-            ctx.startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openSettingsSafe(ctx, new Intent(Settings.ACTION_SOUND_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
             return "Opened Sound settings.";
         }
         if (lower.contains("storage settings")) {
-            ctx.startActivity(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openSettingsSafe(ctx, new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
             return "Opened Storage settings.";
         }
         if (lower.contains("accessibility settings")) {
-            ctx.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openSettingsSafe(ctx, new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
             return "Opened Accessibility settings.";
         }
         if (lower.contains("bluetooth")) {
-            ctx.startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openSettingsSafe(ctx, new Intent(Settings.ACTION_BLUETOOTH_SETTINGS), new Intent(Settings.ACTION_SETTINGS));
             return "Opened Bluetooth settings.";
         }
         if (lower.contains("brightness") || lower.contains("display settings")) {
@@ -628,22 +628,29 @@ public final class VictorAssistantCore {
                 String act = macro.group(2).toLowerCase(Locale.ROOT);
                 String payload = macro.group(3).trim();
                 String launchMsg = launchAppByName(ctx, appName);
-                try {
-                    Thread.sleep(900L);
-                } catch (InterruptedException ignored) {
-                }
                 VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
                 if (acc == null) {
-                    return launchMsg + " (Enable VICTOR System Automation in Accessibility Settings to " + act + " automatically.)";
+                    return launchMsg + " (Enable Accessibility in SETUP -> Permissions to " + act + " automatically.)";
                 }
-                boolean typed = acc.typeText(payload);
+                boolean typed = false;
+                for (int attempt = 0; attempt < 10; attempt++) {
+                    try {
+                        Thread.sleep(350L);
+                    } catch (InterruptedException ignored) {
+                        break;
+                    }
+                    if (acc.typeText(payload)) {
+                        typed = true;
+                        break;
+                    }
+                }
                 if (typed && "search".equals(act)) {
                     acc.pressEnter();
                     return launchMsg + " Searched for '" + payload + "'.";
                 }
                 return typed
                         ? launchMsg + " Typed '" + payload + "'."
-                        : launchMsg + " App opened, but no editable input field was focused.";
+                        : launchMsg + " App opened, but no editable input field was found yet.";
             }
             String appQuery = text.substring(text.indexOf(' ') + 1).trim();
             if (appQuery.equalsIgnoreCase("settings")) {
@@ -922,24 +929,92 @@ public final class VictorAssistantCore {
         APP_ALIASES.put("browser", "chrome");
     }
 
+    public static boolean openSettingsSafe(Context ctx, Intent primary, Intent fallback) {
+        Intent[] candidates = new Intent[]{
+                primary,
+                fallback,
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.getPackageName())),
+                new Intent(Settings.ACTION_SETTINGS)
+        };
+        for (Intent candidate : candidates) {
+            if (candidate == null) continue;
+            try {
+                candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(candidate);
+                return true;
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    public static String testGeminiApiKey(String rawKey) {
+        String key = rawKey == null ? "" : rawKey.trim();
+        if (key.isEmpty()) {
+            return "ERROR: Enter your Gemini API key first.";
+        }
+        String[] models = new String[]{"gemini-2.5-flash", "gemini-2.0-flash"};
+        String lastErr = "Unknown error";
+        for (String m : models) {
+            long t0 = System.currentTimeMillis();
+            try {
+                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + m + ":generateContent?key=" + key);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(12000);
+                conn.setDoOutput(true);
+                JSONObject part = new JSONObject().put("text", "Reply with OK");
+                JSONObject body = new JSONObject().put("contents", new JSONArray().put(
+                        new JSONObject().put("parts", new JSONArray().put(part))));
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                int code = conn.getResponseCode();
+                String resp = readHttpStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+                long ms = System.currentTimeMillis() - t0;
+                if (code >= 200 && code < 300) {
+                    return "OK: Key valid · " + m + " (" + ms + " ms)";
+                }
+                String msg = resp;
+                try {
+                    JSONObject err = new JSONObject(resp).optJSONObject("error");
+                    if (err != null && !err.optString("message", "").isEmpty()) {
+                        msg = err.optString("message");
+                    }
+                } catch (Exception ignored) {
+                }
+                if (msg.length() > 140) msg = msg.substring(0, 140) + "...";
+                lastErr = "ERROR (HTTP " + code + "): " + msg;
+                if (code != 404) {
+                    return lastErr;
+                }
+            } catch (Exception e) {
+                return "ERROR: Network failed — " + e.getMessage();
+            }
+        }
+        return lastErr;
+    }
+
     public static String launchAppByName(Context ctx, String query) {
         PackageManager pm = ctx.getPackageManager();
-        List<ApplicationInfo> apps = pm.getInstalledApplications(0);
         String target = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
         String alias = APP_ALIASES.get(target);
 
-        ApplicationInfo bestApp = null;
+        Intent launcherQuery = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        List<android.content.pm.ResolveInfo> launchables = pm.queryIntentActivities(launcherQuery, 0);
+
+        String bestPkg = null;
         String bestLabel = "";
         int bestScore = 0;
 
-        for (ApplicationInfo app : apps) {
-            Intent launch = pm.getLaunchIntentForPackage(app.packageName);
-            if (launch == null) {
-                continue;
-            }
-            String label = pm.getApplicationLabel(app).toString();
+        for (android.content.pm.ResolveInfo ri : launchables) {
+            if (ri.activityInfo == null) continue;
+            String pkg = ri.activityInfo.packageName;
+            String label = ri.loadLabel(pm).toString();
             String lLow = label.toLowerCase(Locale.ROOT);
-            String pLow = app.packageName.toLowerCase(Locale.ROOT);
+            String pLow = pkg.toLowerCase(Locale.ROOT);
 
             int score = 0;
             if (alias != null && (pLow.equals(alias) || pLow.contains(alias))) {
@@ -958,16 +1033,16 @@ public final class VictorAssistantCore {
 
             if (score > bestScore) {
                 bestScore = score;
-                bestApp = app;
+                bestPkg = pkg;
                 bestLabel = label;
             }
         }
-        if (bestApp != null) {
-            Intent launch = pm.getLaunchIntentForPackage(bestApp.packageName);
+        if (bestPkg != null) {
+            Intent launch = pm.getLaunchIntentForPackage(bestPkg);
             if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
                 ctx.startActivity(launch);
-                return "Launched " + bestLabel + " (" + bestApp.packageName + ").";
+                return "Launched " + bestLabel + " (" + bestPkg + ").";
             }
         }
         return "No launchable app found matching '" + query + "'.";
@@ -993,7 +1068,7 @@ public final class VictorAssistantCore {
         try {
             URL url = new URL("https://api.duckduckgo.com/?q=" + URLEncoder.encode(query, "UTF-8") + "&format=json&no_html=1");
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestProperty("User-Agent", "VICTOR-Android/4.0");
+            conn.setRequestProperty("User-Agent", "VICTOR-Android/5.2");
             conn.setConnectTimeout(6000);
             conn.setReadTimeout(8000);
             BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
@@ -1027,7 +1102,7 @@ public final class VictorAssistantCore {
     private static String fetchWebText(String rawUrl) {
         try {
             HttpURLConnection conn = (HttpURLConnection) new URL(rawUrl).openConnection();
-            conn.setRequestProperty("User-Agent", "VICTOR-Android/4.0");
+            conn.setRequestProperty("User-Agent", "VICTOR-Android/5.2");
             conn.setConnectTimeout(6000);
             conn.setReadTimeout(10000);
             BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
@@ -1077,7 +1152,7 @@ public final class VictorAssistantCore {
         String model = prefs.getString(KEY_AI_MODEL, "").trim();
 
         if (!"ollama".equals(provider) && apiKey.isEmpty()) {
-            return "No AI API key configured yet. Tap 'SETUP' at the top-right to configure Gemini, OpenRouter, Groq, OpenAI, or your local/LAN Ollama URL — OR use built-in Android commands (open <app>, flashlight on, scan 127.0.0.1, security report, pair pc <url> <code>, learn <fact>, add lead <client>: <scope>: <usd>).";
+            return "No API key saved yet. Tap SETUP -> API Key & Test, paste your Gemini API key, tap Test Key, then Save Key.";
         }
 
         List<String> rules = vault.queryItems("rule", "", 5);

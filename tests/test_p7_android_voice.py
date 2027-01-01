@@ -120,3 +120,30 @@ def test_top_middle_orb_lock_and_mobile_autopilot():
     for token in ("maybeAutoStartTopOrb", "applyFullscreenOrbChrome", "toggleOrbLock", "showSystemAccessDialog", "setOrbLocked"):
         assert token in main, f"Missing {token} in MainActivity.java"
 
+
+def test_v52_api_test_permissions_and_multiwindow_fixes():
+    main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
+    for token in (
+        "VICTOR v5.2",
+        "showApiKeyTestDialog",
+        "Test Key",
+        "testGeminiApiKey",
+        "openAppInfoRestrictedSettings",
+        "openNotificationListenerSettings",
+        "runAutomationSelfTest",
+        "openSettingsSafe",
+    ):
+        assert token in main, f"Missing {token} in MainActivity.java"
+    assert "showAiProviderDialog" not in main
+
+    core = (JAVA_DIR / "VictorAssistantCore.java").read_text(encoding="utf-8")
+    for token in ("openSettingsSafe", "testGeminiApiKey", "queryIntentActivities", "FLAG_ACTIVITY_RESET_TASK_IF_NEEDED"):
+        assert token in core, f"Missing {token} in VictorAssistantCore.java"
+
+    acc = (JAVA_DIR / "VictorAccessibilityService.java").read_text(encoding="utf-8")
+    assert "getBestAppRoot" in acc and "isIgnoredPackage" in acc and "getWindows()" in acc
+
+    voice = (JAVA_DIR / "VictorVoiceEngine.java").read_text(encoding="utf-8")
+    assert "peakLevel" in voice and "extractErrorMessage" in voice and "gemini-2.0-flash" in voice
+
+

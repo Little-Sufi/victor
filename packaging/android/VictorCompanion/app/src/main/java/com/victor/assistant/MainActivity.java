@@ -127,7 +127,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR");
+        badge.setText("VICTOR v5.2");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
         badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -448,6 +448,13 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         if (res != TextToSpeech.SUCCESS) {
             tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "victor_direct_" + uttId);
             uiHandler.postDelayed(this::handleTtsFallbackFinish, Math.max(1800, clean.length() * 55L));
+        } else {
+            final int seqSnap = utteranceSeq.get();
+            uiHandler.postDelayed(() -> {
+                if (utteranceSeq.get() == seqSnap && "speaking".equals(status) && outputLevel == 0f) {
+                    handleTtsFallbackFinish();
+                }
+            }, Math.max(6000L, clean.length() * 45L));
         }
     }
 
@@ -663,7 +670,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     private void startVoiceCapture() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            subtitle = "Grant Microphone access for VICTOR's in-app voice assistant.";
+            subtitle = "Grant Microphone permission for VICTOR's standalone voice listener.";
             pushStateToHud();
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC_AUTO_LISTEN);
             return;
@@ -672,9 +679,9 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             return;
         }
         if (!voiceEngine.isListening() && !voiceEngine.hasAudioTranscriptionProvider()) {
-            subtitle = "Configure a Gemini, Groq, or OpenAI key in SETUP for VICTOR in-app voice (zero Google popups).";
+            subtitle = "Paste & test your Gemini API key to activate VICTOR's standalone voice listener.";
             pushStateToHud();
-            showAiProviderDialog();
+            showApiKeyTestDialog();
             return;
         }
         voiceEngine.startListening();
@@ -682,9 +689,8 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     private void toggleFloatingOrb() {
         if (!Settings.canDrawOverlays(this)) {
-            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + getPackageName())));
-            subtitle = "Grant 'Display over other apps' permission, then tap ORB again.";
+            openOverlaySettings();
+            subtitle = "Enable 'Display over other apps' for VICTOR, then tap ORB again.";
             pushStateToHud();
             return;
         }
@@ -704,29 +710,145 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         pushStateToHud();
     }
 
+    private void openAppInfoRestrictedSettings() {
+        Intent appInfo = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName()));
+        VictorAssistantCore.openSettingsSafe(this, appInfo, new Intent(Settings.ACTION_SETTINGS));
+        subtitle = "In App Info: tap ⋮ (top-right) -> Allow restricted settings, then enable Accessibility.";
+        pushStateToHud();
+    }
+
+    private void openOverlaySettings() {
+        VictorAssistantCore.openSettingsSafe(this,
+                new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())),
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+    }
+
+    private void openNotificationListenerSettings() {
+        Intent primary = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent detail = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                            new android.content.ComponentName(this, VictorNotificationService.class).flattenToString());
+            VictorAssistantCore.openSettingsSafe(this, detail, primary);
+        } else {
+            VictorAssistantCore.openSettingsSafe(this, primary, new Intent(Settings.ACTION_SETTINGS));
+        }
+    }
+
+    private void openWriteSettings() {
+        VictorAssistantCore.openSettingsSafe(this,
+                new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + getPackageName())),
+                new Intent(Settings.ACTION_DISPLAY_SETTINGS));
+    }
+
     private void showSystemAccessDialog() {
+        boolean overlay = Settings.canDrawOverlays(this);
+        boolean access = VictorAccessibilityService.getInstance() != null;
+        boolean notif = VictorNotificationService.getInstance() != null;
+        boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        boolean call = checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
+        boolean contacts = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
+        boolean camera = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        boolean writeSet = Settings.System.canWrite(this);
+        android.app.NotificationManager nm = (android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        boolean dnd = nm != null && nm.isNotificationPolicyAccessGranted();
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        boolean battEx = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+
+        String[] items = new String[]{
+                "Unlock Restricted Settings (App Info -> ⋮ -> Allow)",
+                flag(overlay) + " Top-Middle Orb Overlay (tap to open)",
+                flag(access) + " Accessibility Automation (tap to open)",
+                flag(notif) + " Notification Hub & Auto-Triage (tap to open)",
+                flag(dnd) + " Do Not Disturb & Ringer Mode (tap to open)",
+                flag(writeSet) + " Brightness / Modify Settings (tap to open)",
+                flag(battEx) + " Unrestricted Background / Battery (tap to open)",
+                "Default Digital Assistant (tap to assign VICTOR)",
+                flag(mic && call && contacts && camera) + " Runtime Perms: Mic/Call/Contacts/Cam (tap)",
+                "Run Live Automation Self-Test"
+        };
+
         new AlertDialog.Builder(this)
-                .setTitle("VICTOR System Access Checklist")
-                .setMessage(VictorMobileAutopilot.getSystemAccessAudit(this))
-                .setPositiveButton("Grant Runtime Perms", (d, w) -> requestAllRuntimePermissions())
-                .setNeutralButton("Accessibility", (d, w) -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setTitle("Permissions & System Access (Tap Any Row)")
+                .setItems(items, (dialog, which) -> {
+                    switch (which) {
+                        case 0:
+                            openAppInfoRestrictedSettings();
+                            break;
+                        case 1:
+                            openOverlaySettings();
+                            break;
+                        case 2:
+                            VictorAssistantCore.openSettingsSafe(this,
+                                    new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                                    new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+                            break;
+                        case 3:
+                            openNotificationListenerSettings();
+                            break;
+                        case 4:
+                            VictorAssistantCore.openSettingsSafe(this,
+                                    new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
+                                    new Intent(Settings.ACTION_SOUND_SETTINGS));
+                            break;
+                        case 5:
+                            openWriteSettings();
+                            break;
+                        case 6:
+                            requestIgnoreBatteryOptimizations();
+                            break;
+                        case 7:
+                            requestAssistantRole();
+                            break;
+                        case 8:
+                            requestAllRuntimePermissions();
+                            break;
+                        case 9:
+                            runAutomationSelfTest();
+                            break;
+                    }
+                })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private void runAutomationSelfTest() {
+        VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+        String msg;
+        if (acc == null) {
+            msg = "Accessibility Service is OFF.\n\nOn Android 13/14/15:\n1) Tap 'Unlock Restricted Settings' -> App Info -> ⋮ -> Allow restricted settings.\n2) Tap 'Accessibility Automation' and turn ON 'VICTOR System Automation'.";
+        } else {
+            String summary = acc.readScreenSummary();
+            msg = "Accessibility Service is LIVE!\n\nScreen read test:\n" + summary;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Automation Self-Test")
+                .setMessage(msg)
+                .setPositiveButton("Open Permissions", (d, w) -> showSystemAccessDialog())
+                .setNegativeButton("OK", null)
+                .show();
+    }
+
+    private static String flag(boolean ok) {
+        return ok ? "[ON]" : "[OFF]";
     }
 
     private void requestIgnoreBatteryOptimizations() {
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
-                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:" + getPackageName()));
-                startActivity(i);
+                VictorAssistantCore.openSettingsSafe(this,
+                        new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())),
+                        new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
             } else {
                 subtitle = "Unrestricted background execution is already enabled.";
                 pushStateToHud();
             }
         } catch (Exception e) {
-            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            VictorAssistantCore.openSettingsSafe(this,
+                    new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                    new Intent(Settings.ACTION_SETTINGS));
         }
     }
 
@@ -734,77 +856,61 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         boolean locked = VictorOverlayService.isOrbLocked(this);
         boolean autoOn = VictorMobileAutopilot.isEnabled(this);
         String[] options = new String[]{
-                "System Access Checklist (Live Permission Status)",
-                "Configure AI Provider (Gemini / OpenRouter / Groq / OpenAI / Ollama LAN)",
+                "API Key & Test (Gemini)",
+                "Permissions & System Access (Interactive)",
+                "Unlock Restricted Settings (Android 13+ App Info)",
                 "Full-Screen Immersive Orb Mode",
                 locked ? "Unlock Top-Middle Orb Position" : "Lock Top-Middle Orb Position",
                 "Center Orb at Top-Middle",
-                autoOn ? "Pause Auto-Manage Mobile Tasks (Currently ON)" : "Enable Auto-Manage Mobile Tasks (Currently OFF)",
+                autoOn ? "Pause Auto-Manage Mobile Tasks (ON)" : "Enable Auto-Manage Mobile Tasks (OFF)",
                 "View Mobile Tasks & Auto-Reply Drafts",
+                "Run Live Automation Self-Test",
                 "Pair with PC VICTOR (6-Digit Security Code)",
-                "Set VICTOR as Default Digital Assistant",
-                "Enable System UI Automation (Accessibility)",
-                "Enable Notification Hub & Auto-Triage",
-                "Grant Do Not Disturb / Brightness Control Access",
-                "Allow Unrestricted Background (Battery Optimization)",
-                "Grant Phone / Contacts / Mic / Camera Permissions",
                 "Run Network Port / HTTP Security Scan",
                 "Open Neural Architecture 3D Viewer"
         };
         new AlertDialog.Builder(this)
-                .setTitle("VICTOR Full Control & AI Setup")
+                .setTitle("VICTOR v5.2 Controls")
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
                         case 0:
-                            showSystemAccessDialog();
+                            showApiKeyTestDialog();
                             break;
                         case 1:
-                            showAiProviderDialog();
+                            showSystemAccessDialog();
                             break;
                         case 2:
-                            setViewMode("orb_window");
+                            openAppInfoRestrictedSettings();
                             break;
                         case 3:
-                            toggleOrbLock();
+                            setViewMode("orb_window");
                             break;
                         case 4:
+                            toggleOrbLock();
+                            break;
+                        case 5:
                             VictorOverlayService.centerOrb();
                             subtitle = "Orb centered at top-middle.";
                             pushStateToHud();
                             break;
-                        case 5:
+                        case 6:
                             VictorMobileAutopilot.setEnabled(this, !autoOn);
                             subtitle = !autoOn ? "Auto-manage mobile tasks enabled." : "Auto-manage mobile tasks paused.";
                             pushStateToHud();
                             break;
-                        case 6:
+                        case 7:
                             runAssistantCommand("auto summary");
                             break;
-                        case 7:
-                            showPairPcDialog();
-                            break;
                         case 8:
-                            requestAssistantRole();
+                            runAutomationSelfTest();
                             break;
                         case 9:
-                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                            showPairPcDialog();
                             break;
                         case 10:
-                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-                            break;
-                        case 11:
-                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
-                            break;
-                        case 12:
-                            requestIgnoreBatteryOptimizations();
-                            break;
-                        case 13:
-                            requestAllRuntimePermissions();
-                            break;
-                        case 14:
                             showNetworkScanDialog();
                             break;
-                        case 15:
+                        case 11:
                             if (webView != null) {
                                 webView.loadUrl("http://127.0.0.1:" + VictorLocalWebServer.PORT + "/memory_city.html");
                             }
@@ -814,65 +920,117 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 .show();
     }
 
-    private void showAiProviderDialog() {
+    private void showApiKeyTestDialog() {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(36, 20, 36, 10);
+        layout.setPadding(36, 22, 36, 12);
 
         SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
-        String[] providers = new String[]{"gemini", "openrouter", "groq", "openai", "ollama", "custom"};
-        Spinner provSpinner = new Spinner(this);
-        provSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, providers));
-        String curProv = prefs.getString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini");
-        for (int i = 0; i < providers.length; i++) {
-            if (providers[i].equalsIgnoreCase(curProv)) {
-                provSpinner.setSelection(i);
-                break;
-            }
+        String existingKey = prefs.getString(VictorAssistantCore.KEY_GEMINI_API_KEY, "").trim();
+        if (existingKey.isEmpty()) {
+            existingKey = prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, "").trim();
         }
+
         TextView lbl = new TextView(this);
-        lbl.setText("Active AI Engine (also powers in-app Voice):");
+        lbl.setText("Gemini API Key (powers chat & standalone voice):");
+        lbl.setPadding(0, 0, 0, 10);
         layout.addView(lbl);
-        layout.addView(provSpinner);
-
-        EditText modelInp = new EditText(this);
-        modelInp.setHint("Model (e.g. gemini-2.5-flash, openrouter/free, llama3.2)");
-        modelInp.setText(prefs.getString(VictorAssistantCore.KEY_AI_MODEL, ""));
-        layout.addView(modelInp);
-
-        EditText epInp = new EditText(this);
-        epInp.setHint("Endpoint URL (optional; e.g. http://192.168.1.10:11434)");
-        epInp.setText(prefs.getString(VictorAssistantCore.KEY_AI_ENDPOINT, ""));
-        layout.addView(epInp);
 
         EditText keyInp = new EditText(this);
         keyInp.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        keyInp.setHint("API Key (optional for local/LAN Ollama)");
-        String existingKey = prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, "");
-        if (existingKey.isEmpty()) existingKey = prefs.getString(VictorAssistantCore.KEY_GEMINI_API_KEY, "");
+        keyInp.setHint("Paste AIza... API key");
+        keyInp.setSingleLine(true);
         keyInp.setText(existingKey);
         layout.addView(keyInp);
 
-        new AlertDialog.Builder(this)
-                .setTitle("Configure Standalone AI Provider")
+        LinearLayout helperRow = new LinearLayout(this);
+        helperRow.setOrientation(LinearLayout.HORIZONTAL);
+        helperRow.setPadding(0, 10, 0, 10);
+
+        Button pasteBtn = new Button(this);
+        pasteBtn.setText("Paste");
+        pasteBtn.setAllCaps(false);
+        pasteBtn.setOnClickListener(v -> {
+            ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cb != null && cb.hasPrimaryClip() && cb.getPrimaryClip() != null && cb.getPrimaryClip().getItemCount() > 0) {
+                CharSequence clip = cb.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (clip != null) {
+                    keyInp.setText(clip.toString().trim());
+                }
+            }
+        });
+        helperRow.addView(pasteBtn);
+
+        final boolean[] visible = new boolean[]{false};
+        Button showBtn = new Button(this);
+        showBtn.setText("Show");
+        showBtn.setAllCaps(false);
+        showBtn.setOnClickListener(v -> {
+            visible[0] = !visible[0];
+            keyInp.setInputType(visible[0]
+                    ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+                    : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            keyInp.setSelection(keyInp.getText().length());
+            showBtn.setText(visible[0] ? "Hide" : "Show");
+        });
+        helperRow.addView(showBtn);
+        layout.addView(helperRow);
+
+        TextView resultTxt = new TextView(this);
+        resultTxt.setText(existingKey.isEmpty() ? "Status: Not tested yet." : "Status: Key saved — tap Test Key to verify.");
+        resultTxt.setTextSize(12.5f);
+        resultTxt.setPadding(0, 6, 0, 4);
+        layout.addView(resultTxt);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("API Key & Test")
                 .setView(layout)
-                .setPositiveButton("Save Engine", (d, w) -> {
-                    String sel = String.valueOf(provSpinner.getSelectedItem());
+                .setPositiveButton("Save Key", (d, w) -> {
                     String savedKey = keyInp.getText().toString().trim();
-                    SharedPreferences.Editor ed = prefs.edit()
-                            .putString(VictorAssistantCore.KEY_AI_PROVIDER, sel)
-                            .putString(VictorAssistantCore.KEY_AI_MODEL, modelInp.getText().toString().trim())
-                            .putString(VictorAssistantCore.KEY_AI_ENDPOINT, epInp.getText().toString().trim())
-                            .putString(VictorAssistantCore.KEY_AI_API_KEY, savedKey);
-                    if ("gemini".equalsIgnoreCase(sel)) {
-                        ed.putString(VictorAssistantCore.KEY_GEMINI_API_KEY, savedKey);
-                    }
-                    ed.apply();
-                    subtitle = "AI Provider updated: " + sel.toUpperCase(Locale.ROOT);
+                    prefs.edit()
+                            .putString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini")
+                            .putString(VictorAssistantCore.KEY_AI_MODEL, "")
+                            .putString(VictorAssistantCore.KEY_AI_ENDPOINT, "")
+                            .putString(VictorAssistantCore.KEY_AI_API_KEY, savedKey)
+                            .putString(VictorAssistantCore.KEY_GEMINI_API_KEY, savedKey)
+                            .apply();
+                    subtitle = savedKey.isEmpty() ? "API key cleared." : "API key saved — VICTOR voice & chat ready.";
                     pushStateToHud();
                 })
+                .setNeutralButton("Test Key", null)
                 .setNegativeButton("Cancel", null)
-                .show();
+                .create();
+
+        dialog.setOnShowListener(di -> {
+            Button testBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+            testBtn.setOnClickListener(v -> {
+                String keyToTest = keyInp.getText().toString().trim();
+                resultTxt.setTextColor(Color.parseColor("#38BDF8"));
+                resultTxt.setText("Testing API key against Gemini…");
+                testBtn.setEnabled(false);
+                new Thread(() -> {
+                    String out = VictorAssistantCore.testGeminiApiKey(keyToTest);
+                    boolean ok = out.startsWith("OK:");
+                    uiHandler.post(() -> {
+                        testBtn.setEnabled(true);
+                        resultTxt.setTextColor(Color.parseColor(ok ? "#10B981" : "#EF4444"));
+                        resultTxt.setText(out);
+                        if (ok) {
+                            prefs.edit()
+                                    .putString(VictorAssistantCore.KEY_AI_PROVIDER, "gemini")
+                                    .putString(VictorAssistantCore.KEY_AI_MODEL, "")
+                                    .putString(VictorAssistantCore.KEY_AI_ENDPOINT, "")
+                                    .putString(VictorAssistantCore.KEY_AI_API_KEY, keyToTest)
+                                    .putString(VictorAssistantCore.KEY_GEMINI_API_KEY, keyToTest)
+                                    .apply();
+                            subtitle = "API key verified & saved — ready to listen.";
+                            pushStateToHud();
+                        }
+                    });
+                }, "victor-api-key-test").start();
+            });
+        });
+        dialog.show();
     }
 
     private void showNetworkScanDialog() {
@@ -930,13 +1088,18 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
 
     private void requestAssistantRole() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            RoleManager rm = getSystemService(RoleManager.class);
-            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) && !rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
-                startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT), REQ_ROLE);
-                return;
+            try {
+                RoleManager rm = getSystemService(RoleManager.class);
+                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) && !rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+                    startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT), REQ_ROLE);
+                    return;
+                }
+            } catch (Exception ignored) {
             }
         }
-        startActivity(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS));
+        VictorAssistantCore.openSettingsSafe(this,
+                new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+                new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
     }
 
     private void requestAllRuntimePermissions() {

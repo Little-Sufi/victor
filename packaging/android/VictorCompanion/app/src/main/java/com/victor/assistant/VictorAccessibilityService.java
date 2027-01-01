@@ -98,8 +98,60 @@ public class VictorAccessibilityService extends AccessibilityService {
         return performActionOnMatchingNode(targetText, true);
     }
 
+    private AccessibilityNodeInfo getBestAppRoot() {
+        AccessibilityNodeInfo active = getRootInActiveWindow();
+        if (active != null && active.getPackageName() != null) {
+            String pkg = active.getPackageName().toString();
+            if (!isIgnoredPackage(pkg)) {
+                return active;
+            }
+        }
+        try {
+            List<android.view.accessibility.AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                AccessibilityNodeInfo fallback = null;
+                for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
+                    if (w == null || w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo root = w.getRoot();
+                    if (root == null) {
+                        continue;
+                    }
+                    String pkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
+                    if (isIgnoredPackage(pkg)) {
+                        continue;
+                    }
+                    if (w.isFocused() || w.isActive()) {
+                        return root;
+                    }
+                    if (fallback == null) {
+                        fallback = root;
+                    }
+                }
+                if (fallback != null) {
+                    return fallback;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return active;
+    }
+
+    private boolean isIgnoredPackage(String pkg) {
+        if (pkg == null) {
+            return false;
+        }
+        String low = pkg.toLowerCase(Locale.ROOT);
+        return low.equals(getPackageName().toLowerCase(Locale.ROOT))
+                || low.contains("inputmethod")
+                || low.contains("latinime")
+                || low.contains("honeyboard")
+                || low.equals("com.android.systemui");
+    }
+
     private boolean performActionOnMatchingNode(String targetText, boolean longClick) {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = getBestAppRoot();
         if (root == null || targetText == null || targetText.trim().isEmpty()) {
             return false;
         }
@@ -137,7 +189,7 @@ public class VictorAccessibilityService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo findNodeFuzzy(AccessibilityNodeInfo node, String needleLower, int depth) {
-        if (node == null || depth > 16) {
+        if (node == null || depth > 18) {
             return null;
         }
         CharSequence t = node.getText();
@@ -158,11 +210,14 @@ public class VictorAccessibilityService extends AccessibilityService {
     }
 
     public boolean typeText(String text) {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = getBestAppRoot();
         if (root == null || text == null) {
             return false;
         }
         AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (target == null || !target.isEditable()) {
+            target = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
+        }
         if (target == null || !target.isEditable()) {
             target = findFirstEditable(root, 0);
         }
@@ -171,11 +226,12 @@ public class VictorAccessibilityService extends AccessibilityService {
         }
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
     }
 
     public boolean pressEnter() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = getBestAppRoot();
         if (root == null) {
             return false;
         }
@@ -193,7 +249,7 @@ public class VictorAccessibilityService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo findFirstEditable(AccessibilityNodeInfo node, int depth) {
-        if (node == null || depth > 16) {
+        if (node == null || depth > 18) {
             return null;
         }
         if (node.isEditable() && node.isVisibleToUser()) {
@@ -209,7 +265,7 @@ public class VictorAccessibilityService extends AccessibilityService {
     }
 
     public String readScreenSummary() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = getBestAppRoot();
         if (root == null) {
             return "Unable to inspect the current screen.";
         }
@@ -245,7 +301,7 @@ public class VictorAccessibilityService extends AccessibilityService {
     }
 
     public String dumpUiTreeJson() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = getBestAppRoot();
         if (root == null) {
             return "{\"status\":\"unavailable\",\"nodes\":[]}";
         }
