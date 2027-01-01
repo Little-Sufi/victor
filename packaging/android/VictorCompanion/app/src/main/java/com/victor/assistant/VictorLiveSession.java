@@ -26,6 +26,8 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Locale;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -36,10 +38,10 @@ import javax.net.ssl.SSLSocketFactory;
  * Real-time full-duplex Gemini Live API client for VICTOR Android (zero external deps).
  *
  * Connects over a raw RFC 6455 TLS WebSocket to BidiGenerateContent using gemini-live-1
- * (fallback: gemini-4-live). Streams 16 kHz mono PCM16 upward in 80 ms frames while the
- * user speaks, receives 24 kHz native Charon/Fenrir PCM16 downward through VICTOR's
- * click-free StreamingProcessor DSP, updates live input/output captions, handles instant
- * barge-in interruption, and executes Android tool calls mid-conversation.
+ * (fallback: gemini-4-live). Streams 16 kHz mono PCM16 upward in 40 ms frames while the
+ * user speaks, receives 24 kHz native Charon/Fenrir PCM16 downward through a non-blocking
+ * playback queue + click-free StreamingProcessor DSP, auto-reconnects seamlessly in
+ * always-on mode, handles instant barge-in, and executes Android tool calls mid-conversation.
  */
 public final class VictorLiveSession {
     public static final int INPUT_SAMPLE_RATE = 16000;
@@ -51,8 +53,8 @@ public final class VictorLiveSession {
     private static final String WS_PATH_BASE =
             "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
     private static final String[] LIVE_MODELS = new String[]{"gemini-live-1", "gemini-4-live"};
-    private static final long IDLE_AUTO_CLOSE_MS = 90000L;
-    private static final long SETUP_TIMEOUT_MS = 4500L;
+    private static final long IDLE_AUTO_CLOSE_MS = 120000L;
+    private static final long SETUP_TIMEOUT_MS = 3500L;
     private static final SecureRandom RNG = new SecureRandom();
 
     public interface Callback {
@@ -94,6 +96,8 @@ public final class VictorLiveSession {
     private volatile boolean fallbackTriggered = false;
     private volatile Thread sessionThread;
     private volatile Thread micThread;
+    private volatile Thread playbackThread;
+    private final LinkedBlockingQueue<byte[]> playQueue = new LinkedBlockingQueue<>(96);
 
     public VictorLiveSession(Context context, Callback callback) {
         this.appContext = context.getApplicationContext();
@@ -196,52 +200,93 @@ public final class VictorLiveSession {
 
     private void runSession(String apiKey) {
         String lastFail = "Live connection unavailable.";
-        for (String model : LIVE_MODELS) {
-            if (!active.get()) {
-                return;
-            }
-            if (VictorAssistantCore.isModelTemporarilyOverloaded(model)) {
-                continue;
-            }
-            boolean connected = false;
-            try {
-                openWebSocketAndHandshake(apiKey);
-                connected = true;
-                setupDone.set(false);
-                sendSetupMessage(model);
-                BufferedInputStream bis = new BufferedInputStream(socket.getInputStream(), 16384);
+        int reconnectAttempts = 0;
+        final int maxReconnects = 4;
 
-                long setupDeadline = System.currentTimeMillis() + SETUP_TIMEOUT_MS;
-                boolean ok = readFramesLoop(bis, setupDeadline);
-                if (ok || !active.get() || turnFinishedOnce.get()) {
+        try {
+            while (active.get()) {
+                boolean completedTurnThisConnect = false;
+                for (String model : LIVE_MODELS) {
+                    if (!active.get()) {
+                        return;
+                    }
+                    if (VictorAssistantCore.isModelTemporarilyOverloaded(model)) {
+                        continue;
+                    }
+                    boolean connected = false;
+                    try {
+                        openWebSocketAndHandshake(apiKey);
+                        connected = true;
+                        setupDone.set(false);
+                        turnFinishedOnce.set(false);
+                        sendSetupMessage(model);
+                        BufferedInputStream bis = new BufferedInputStream(socket.getInputStream(), 16384);
+
+                        long setupDeadline = System.currentTimeMillis() + SETUP_TIMEOUT_MS;
+                        boolean ok = readFramesLoop(bis, setupDeadline);
+                        completedTurnThisConnect = ok || turnFinishedOnce.get();
+                        if (!active.get()) {
+                            return;
+                        }
+                        if (completedTurnThisConnect) {
+                            reconnectAttempts = 0;
+                            break;
+                        }
+                        lastFail = "Live setup did not complete on " + model + ".";
+                    } catch (java.net.SocketTimeoutException ste) {
+                        if (!active.get()) {
+                            return;
+                        }
+                        if (handsFree.get()) {
+                            // Keep alive in always-on mode — reconnect silently rather than killing the mic.
+                            completedTurnThisConnect = true;
+                            reconnectAttempts = 0;
+                            break;
+                        }
+                        lastFail = VictorAssistantCore.formatNetworkError(ste);
+                    } catch (Exception e) {
+                        lastFail = VictorAssistantCore.formatNetworkError(e);
+                        if (connected && !turnFinishedOnce.get()) {
+                            VictorAssistantCore.markGeminiModelOverloaded(model);
+                        }
+                        if (turnFinishedOnce.get() && handsFree.get()) {
+                            completedTurnThisConnect = true;
+                            break;
+                        }
+                    } finally {
+                        releaseMic();
+                        releasePlayer();
+                        closeSocketQuietly();
+                    }
+                }
+
+                if (!active.get()) {
                     return;
                 }
-                lastFail = "Live setup did not complete on " + model + ".";
-            } catch (java.net.SocketTimeoutException ste) {
-                if (turnFinishedOnce.get()) {
-                    stop("Live session idle — tap MIC anytime.");
-                    return;
+                if (handsFree.get() && (completedTurnThisConnect || reconnectAttempts < maxReconnects)) {
+                    if (!completedTurnThisConnect) {
+                        reconnectAttempts++;
+                    }
+                    long backoffMs = Math.min(1500L, 250L * (reconnectAttempts + 1));
+                    try {
+                        Thread.sleep(backoffMs);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                    continue;
                 }
-                lastFail = VictorAssistantCore.formatNetworkError(ste);
-            } catch (Exception e) {
-                lastFail = VictorAssistantCore.formatNetworkError(e);
-                if (connected) {
-                    VictorAssistantCore.markGeminiModelOverloaded(model);
+                break;
+            }
+        } finally {
+            releaseAudio();
+            closeSocketQuietly();
+            if (active.getAndSet(false)) {
+                setupDone.set(false);
+                modelSpeaking.set(false);
+                fallbackTriggered = true;
+                if (callback != null) {
+                    callback.onLiveClosed(true, lastFail);
                 }
-            } finally {
-                releaseMic();
-                releasePlayer();
-                closeSocketQuietly();
-            }
-            if (turnFinishedOnce.get() || !active.get()) {
-                return;
-            }
-        }
-        // All Live models failed before completing a turn — signal instant REST single-call fallback.
-        if (active.getAndSet(false)) {
-            fallbackTriggered = true;
-            if (callback != null) {
-                callback.onLiveClosed(true, lastFail);
             }
         }
     }
@@ -307,19 +352,18 @@ public final class VictorLiveSession {
 
     private void sendSetupMessage(String model) throws Exception {
         String tel = VictorAssistantCore.getTelemetry(appContext).toString();
-        String systemText = "You are VICTOR (Virtual Intelligence Created to Outsmart Reality), a real-time robotic autonomous AI Assistant running natively on Android. "
-                + "Address the user concisely as Sir. Respond IMMEDIATELY in under 2 seconds with a brisk, crisp, natural pace — usually 1 short sentence, no slow dragging. "
+        String systemText = "You are VICTOR, a real-time robotic autonomous AI Assistant running natively on Android. "
+                + "Address the user concisely as Sir. Respond IMMEDIATELY in 1 short brisk sentence (target under 1.5s, never slow or dragging). "
                 + (activeStyle.isEmpty() ? "" : ("Vocal direction: " + activeStyle + ". "))
-                + "ALWAYS-ON SELECTIVE LISTENING (CRITICAL): You listen continuously, but the user may be speaking to someone else nearby or playing audio. "
-                + "ONLY speak or call a tool when: (1) the user says 'Hey Victor', 'Victor', or 'OK Victor', (2) the user is clearly continuing the active conversation with you, or (3) the user gives a direct phone/assistant command aimed at you. "
-                + "If the speech is clearly directed at someone else or is background chatter, STAY COMPLETELY SILENT — output no audio and call no tools. "
-                + "ONE-COMMAND AUTOMATION: Whenever the user asks to perform ANY device action (open an app, search inside an app, toggle flashlight/wifi/bluetooth/DND/volume/brightness, call, SMS, alarm, timer, click/type on screen, screenshot, web search, security scan, or PC bridge command), "
-                + "call execute_mobile_command IMMEDIATELY while speaking a brief confirmation. Never pretend an action succeeded without calling the tool first. "
-                + "Verified telemetry: " + tel;
+                + "ALWAYS-ON SELECTIVE LISTENING: You listen continuously. ONLY speak or call a tool when: (1) addressed ('Hey Victor', 'Victor', 'OK Victor'), (2) continuing the active conversation with you, or (3) given a direct phone command. Stay completely silent on side conversations or background audio. "
+                + "ONE-COMMAND AUTOMATION: For ANY phone action, call execute_mobile_command IMMEDIATELY. Supported commands include: "
+                + "'open <app>', 'open whatsapp chat <name>', 'open chat <name>', 'open <app> and search <query>', 'search here <query>', 'tap search box', 'tap <label>', 'type <text>', 'press enter', 'read screen', 'dump ui tree', 'scroll down', 'scroll up', 'back', 'home', 'call <name>', 'whatsapp <name>: <message>', 'flashlight on/off', 'volume up/down', 'battery status', 'search <query>'. "
+                + "When asked to inspect the screen, call 'read screen' or 'dump ui tree' first before tapping/typing. Never pretend an action succeeded without calling the tool. "
+                + "Telemetry: " + tel;
 
         JSONObject cmdParam = new JSONObject()
                 .put("type", "STRING")
-                .put("description", "Natural Android command to execute immediately, e.g. 'open YouTube and search lo-fi', 'turn on flashlight', 'volume up', 'battery status', 'search weather in Delhi', 'call Mom'.");
+                .put("description", "Android command, e.g. 'open whatsapp chat John', 'tap search box', 'type hello', 'read screen', 'dump ui tree', 'open YouTube and search lo-fi', 'press enter', 'flashlight on'.");
         JSONObject fnDecl = new JSONObject()
                 .put("name", "execute_mobile_command")
                 .put("description", "Execute an Android device action, app launch, UI automation macro, setting toggle, web search, or PC bridge task immediately.")
@@ -716,49 +760,64 @@ public final class VictorLiveSession {
                         .setSampleRate(OUTPUT_SAMPLE_RATE)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build())
-                .setBufferSizeInBytes(Math.max(minBuf * 2, 8192))
+                .setBufferSizeInBytes(Math.max(minBuf * 4, 24576))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build();
         at.play();
         player = at;
         dspProcessor = new VictorAudioDsp.StreamingProcessor(OUTPUT_SAMPLE_RATE, activeDspEffect);
+        playQueue.clear();
+        Thread pt = new Thread(() -> {
+            while (active.get() && player == at) {
+                try {
+                    byte[] pcm = playQueue.poll(120, TimeUnit.MILLISECONDS);
+                    if (pcm == null || pcm.length < 2) {
+                        continue;
+                    }
+                    VictorAudioDsp.StreamingProcessor dsp = dspProcessor;
+                    if (dsp == null) {
+                        dsp = new VictorAudioDsp.StreamingProcessor(OUTPUT_SAMPLE_RATE, activeDspEffect);
+                        dspProcessor = dsp;
+                    }
+                    byte[] processed = dsp.process(pcm, pcm.length);
+                    if (processed.length < 2) {
+                        continue;
+                    }
+                    modelSpeaking.set(true);
+                    lastActivityMs.set(System.currentTimeMillis());
+                    float lvl = VictorAudioDsp.computeRmsLevel(processed, processed.length);
+                    currentOutLevel = lvl;
+                    if (callback != null) {
+                        callback.onLiveOutputLevel(lvl);
+                    }
+                    at.write(processed, 0, processed.length);
+                } catch (InterruptedException ignored) {
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }, "victor-live-play");
+        pt.setDaemon(true);
+        playbackThread = pt;
+        pt.start();
     }
 
     private void playPcmChunk(byte[] pcm) {
         if (pcm == null || pcm.length < 2) {
             return;
         }
-        AudioTrack at = player;
-        if (at == null) {
+        if (player == null) {
             initAudioPlayer();
-            at = player;
         }
-        if (at == null) {
-            return;
-        }
-        VictorAudioDsp.StreamingProcessor dsp = dspProcessor;
-        if (dsp == null) {
-            dsp = new VictorAudioDsp.StreamingProcessor(OUTPUT_SAMPLE_RATE, activeDspEffect);
-            dspProcessor = dsp;
-        }
-        byte[] processed = dsp.process(pcm, pcm.length);
-        if (processed.length < 2) {
-            return;
-        }
-        modelSpeaking.set(true);
-        lastActivityMs.set(System.currentTimeMillis());
-        float lvl = VictorAudioDsp.computeRmsLevel(processed, processed.length);
-        currentOutLevel = lvl;
-        if (callback != null) {
-            callback.onLiveOutputLevel(lvl);
-        }
-        try {
-            at.write(processed, 0, processed.length);
-        } catch (Exception ignored) {
+        // Non-blocking enqueue so WebSocket readFramesLoop never stalls on AudioTrack.write().
+        if (!playQueue.offer(pcm)) {
+            playQueue.poll();
+            playQueue.offer(pcm);
         }
     }
 
     private void flushAudioOutput() {
+        playQueue.clear();
         AudioTrack at = player;
         if (at != null) {
             try {
@@ -793,6 +852,12 @@ public final class VictorLiveSession {
     }
 
     private void releasePlayer() {
+        playQueue.clear();
+        Thread pt = playbackThread;
+        playbackThread = null;
+        if (pt != null) {
+            pt.interrupt();
+        }
         AudioTrack at = player;
         player = null;
         if (at != null) {

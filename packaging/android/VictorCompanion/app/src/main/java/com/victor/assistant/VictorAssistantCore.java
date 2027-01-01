@@ -496,7 +496,29 @@ public final class VictorAssistantCore {
                 int c = rest.indexOf(':');
                 return composeWhatsApp(ctx, rest.substring(0, c).trim(), rest.substring(c + 1).trim());
             }
+            String chatTarget = rest.replaceFirst("(?i)^(?:open\\s+)?(?:chat\\s+(?:with\\s+)?|search\\s+(?:for\\s+)?)", "").trim();
+            if (!chatTarget.isEmpty() && !chatTarget.equalsIgnoreCase("whatsapp")) {
+                VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+                launchAppByName(ctx, "whatsapp");
+                if (acc != null) {
+                    try { Thread.sleep(450L); } catch (InterruptedException ignored) {}
+                    return acc.openChatByName(chatTarget)
+                            ? "Opened WhatsApp chat with " + chatTarget + "."
+                            : "Opened WhatsApp, searched '" + chatTarget + "' — check screen.";
+                }
+                return "Opened WhatsApp. Enable Accessibility in SETUP -> Permissions to open '" + chatTarget + "' automatically.";
+            }
             return launchAppByName(ctx, "whatsapp");
+        }
+        if (lower.startsWith("open chat ") || lower.startsWith("open conversation ")) {
+            String chatName = text.replaceFirst("(?i)^open\\s+(?:chat|conversation)\\s+(?:with\\s+)?", "").trim();
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            if (acc == null) {
+                return "Enable VICTOR System Automation in Accessibility Settings to open chats.";
+            }
+            return acc.openChatByName(chatName)
+                    ? "Opened chat with " + chatName + "."
+                    : "Could not find chat matching '" + chatName + "' on the current screen.";
         }
         if (lower.startsWith("email ") || lower.startsWith("send email to ")) {
             Matcher em = Pattern.compile("(?i)(?:send\\s+)?email\\s+(?:to\\s+)?([^\\s]+@[^\\s]+)(?:\\s+subject\\s+(.+?))?(?:\\s+body\\s+(.+))?$").matcher(text);
@@ -630,6 +652,11 @@ public final class VictorAssistantCore {
                 float y = Float.parseFloat(xy.group(2));
                 return acc.tapAt(x, y) ? "Tapped coordinates (" + Math.round(x) + ", " + Math.round(y) + ")." : "Tap failed.";
             }
+            if (arg.equalsIgnoreCase("search box") || arg.equalsIgnoreCase("search bar") || arg.equalsIgnoreCase("search icon")) {
+                return acc.tapSearchBox()
+                        ? "Tapped search box."
+                        : "Could not find search box on the current screen.";
+            }
             return acc.clickNodeByText(arg)
                     ? "Tapped UI control matching '" + arg + "'."
                     : "No clickable control found matching '" + arg + "'.";
@@ -666,22 +693,33 @@ public final class VictorAssistantCore {
             return "Opened URL " + u + ".";
         }
         if (lower.startsWith("open ") || lower.startsWith("launch ")) {
-            Matcher macro = Pattern.compile("(?i)^(?:open|launch)\\s+(.+?)\\s+and\\s+(search|type)\\s+(?:for\\s+)?(.+)$").matcher(text);
+            Matcher macro = Pattern.compile("(?i)^(?:open|launch)\\s+(.+?)\\s+and\\s+(search|type|open\\s+chat)\\s+(?:for\\s+)?(.+)$").matcher(text);
             if (macro.find()) {
                 String appName = macro.group(1).trim();
-                String act = macro.group(2).toLowerCase(Locale.ROOT);
+                String act = macro.group(2).toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
                 String payload = macro.group(3).trim();
                 String launchMsg = launchAppByName(ctx, appName);
                 VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
                 if (acc == null) {
                     return launchMsg + " (Enable Accessibility in SETUP -> Permissions to " + act + " automatically.)";
                 }
+                if ("open chat".equals(act)) {
+                    try { Thread.sleep(450L); } catch (InterruptedException ignored) {}
+                    return acc.openChatByName(payload)
+                            ? launchMsg + " Opened chat '" + payload + "'."
+                            : launchMsg + " Searched for chat '" + payload + "'.";
+                }
                 boolean typed = false;
-                for (int attempt = 0; attempt < 10; attempt++) {
+                boolean tappedSearch = false;
+                for (int attempt = 0; attempt < 8; attempt++) {
                     try {
-                        Thread.sleep(350L);
+                        Thread.sleep(220L);
                     } catch (InterruptedException ignored) {
                         break;
+                    }
+                    if ("search".equals(act) && !tappedSearch && acc.tapSearchBox()) {
+                        tappedSearch = true;
+                        try { Thread.sleep(240L); } catch (InterruptedException ignored) {}
                     }
                     if (acc.typeText(payload)) {
                         typed = true;
@@ -705,6 +743,21 @@ public final class VictorAssistantCore {
         }
 
         // 8. Web Search & Public Web Fetch
+        if (lower.startsWith("search here ") || lower.startsWith("search in app ")) {
+            String q = text.replaceFirst("(?i)^search\\s+(?:here|in\\s+app)\\s+(?:for\\s+)?", "").trim();
+            VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+            if (acc == null) {
+                return "Enable VICTOR System Automation in Accessibility Settings to search inside the active app.";
+            }
+            if (acc.tapSearchBox()) {
+                try { Thread.sleep(260L); } catch (InterruptedException ignored) {}
+            }
+            if (acc.typeText(q)) {
+                acc.pressEnter();
+                return "Searched active app for '" + q + "'.";
+            }
+            return "Could not find an editable search field on this screen.";
+        }
         if (lower.startsWith("search ")) {
             String q = text.substring(7).trim();
             return searchDuckDuckGo(q);

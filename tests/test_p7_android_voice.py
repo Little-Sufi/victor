@@ -124,7 +124,7 @@ def test_top_middle_orb_lock_and_mobile_autopilot():
 def test_v52_api_test_permissions_and_multiwindow_fixes():
     main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
     for token in (
-        "VICTOR v5.4.1",
+        "VICTOR v5.4.2",
         "VictorLiveSession",
         "onAudioTurnResult",
         "onLiveToolAction",

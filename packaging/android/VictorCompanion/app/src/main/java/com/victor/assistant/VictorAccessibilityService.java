@@ -99,17 +99,12 @@ public class VictorAccessibilityService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo getBestAppRoot() {
-        AccessibilityNodeInfo active = getRootInActiveWindow();
-        if (active != null && active.getPackageName() != null) {
-            String pkg = active.getPackageName().toString();
-            if (!isIgnoredPackage(pkg)) {
-                return active;
-            }
-        }
+        AccessibilityNodeInfo best = null;
+        boolean bestFocused = false;
+        int bestScore = -1;
         try {
             List<android.view.accessibility.AccessibilityWindowInfo> windows = getWindows();
             if (windows != null) {
-                AccessibilityNodeInfo fallback = null;
                 for (android.view.accessibility.AccessibilityWindowInfo w : windows) {
                     if (w == null || w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) {
                         continue;
@@ -122,20 +117,39 @@ public class VictorAccessibilityService extends AccessibilityService {
                     if (isIgnoredPackage(pkg)) {
                         continue;
                     }
-                    if (w.isFocused() || w.isActive()) {
-                        return root;
+                    boolean focused = w.isFocused() || w.isActive();
+                    int score = estimateTreeWeight(root, 0, 40);
+                    if ((focused && !bestFocused)
+                            || (focused == bestFocused && score > bestScore)) {
+                        best = root;
+                        bestFocused = focused;
+                        bestScore = score;
                     }
-                    if (fallback == null) {
-                        fallback = root;
-                    }
-                }
-                if (fallback != null) {
-                    return fallback;
                 }
             }
         } catch (Exception ignored) {
         }
-        return active;
+        if (best != null && bestScore > 0) {
+            return best;
+        }
+        AccessibilityNodeInfo active = getRootInActiveWindow();
+        if (active != null && active.getPackageName() != null
+                && !isIgnoredPackage(active.getPackageName().toString())) {
+            return active;
+        }
+        return best != null ? best : active;
+    }
+
+    private int estimateTreeWeight(AccessibilityNodeInfo node, int depth, int cap) {
+        if (node == null || depth > 8 || cap <= 0) {
+            return 0;
+        }
+        int count = 1;
+        int children = node.getChildCount();
+        for (int i = 0; i < children && count < cap; i++) {
+            count += estimateTreeWeight(node.getChild(i), depth + 1, cap - count);
+        }
+        return count;
     }
 
     private boolean isIgnoredPackage(String pkg) {
@@ -147,6 +161,7 @@ public class VictorAccessibilityService extends AccessibilityService {
                 || low.contains("inputmethod")
                 || low.contains("latinime")
                 || low.contains("honeyboard")
+                || low.contains("gboard")
                 || low.equals("com.android.systemui");
     }
 
@@ -166,7 +181,7 @@ public class VictorAccessibilityService extends AccessibilityService {
                 }
             }
         }
-        // Fallback: match text or contentDescription case-insensitively across the active window.
+        // Fallback: match text, contentDescription, hintText, or viewIdResourceName case-insensitively.
         AccessibilityNodeInfo matched = findNodeFuzzy(root, needle.toLowerCase(Locale.ROOT), 0);
         return matched != null && invokeNodeOrParent(matched, action, longClick);
     }
@@ -175,11 +190,14 @@ public class VictorAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo cur = node;
         while (cur != null) {
             if ((longClick && cur.isLongClickable()) || (!longClick && cur.isClickable())) {
-                return cur.performAction(action);
+                if (cur.performAction(action)) {
+                    return true;
+                }
+                break;
             }
             cur = cur.getParent();
         }
-        // Last resort: dispatch a coordinate gesture at node bounds center.
+        // Gesture fallback at node center when performAction returns false or node isn't flagged clickable.
         Rect r = new Rect();
         node.getBoundsInScreen(r);
         if (r.width() > 0 && r.height() > 0) {
@@ -188,16 +206,30 @@ public class VictorAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    private boolean nodeMatchesNeedle(AccessibilityNodeInfo node, String needleLower) {
+        CharSequence t = node.getText();
+        if (t != null && t.toString().toLowerCase(Locale.ROOT).contains(needleLower)) {
+            return true;
+        }
+        CharSequence d = node.getContentDescription();
+        if (d != null && d.toString().toLowerCase(Locale.ROOT).contains(needleLower)) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            CharSequence h = node.getHintText();
+            if (h != null && h.toString().toLowerCase(Locale.ROOT).contains(needleLower)) {
+                return true;
+            }
+        }
+        String vid = node.getViewIdResourceName();
+        return vid != null && vid.toLowerCase(Locale.ROOT).contains(needleLower);
+    }
+
     private AccessibilityNodeInfo findNodeFuzzy(AccessibilityNodeInfo node, String needleLower, int depth) {
-        if (node == null || depth > 18) {
+        if (node == null || depth > 24) {
             return null;
         }
-        CharSequence t = node.getText();
-        CharSequence d = node.getContentDescription();
-        if (t != null && t.toString().toLowerCase(Locale.ROOT).contains(needleLower)) {
-            return node;
-        }
-        if (d != null && d.toString().toLowerCase(Locale.ROOT).contains(needleLower)) {
+        if (node.isVisibleToUser() && nodeMatchesNeedle(node, needleLower)) {
             return node;
         }
         for (int i = 0; i < node.getChildCount(); i++) {
@@ -209,17 +241,134 @@ public class VictorAccessibilityService extends AccessibilityService {
         return null;
     }
 
+    public boolean tapSearchBox() {
+        AccessibilityNodeInfo root = getBestAppRoot();
+        if (root == null) {
+            return false;
+        }
+        String[] searchHints = new String[]{
+                "ask meta ai or search",
+                "search…",
+                "search...",
+                "search",
+                "search_bar",
+                "search_input",
+                "search_src_text",
+                "menuitem_search",
+                "search_icon",
+                "find"
+        };
+        for (String hint : searchHints) {
+            AccessibilityNodeInfo hit = findNodeFuzzy(root, hint, 0);
+            if (hit != null && invokeNodeOrParent(hit, AccessibilityNodeInfo.ACTION_CLICK, false)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean openChatByName(String chatName) {
+        if (chatName == null || chatName.trim().isEmpty()) {
+            return false;
+        }
+        String target = chatName.trim();
+        // Fast path: if chat is already visible on screen, tap it immediately.
+        if (clickNodeByText(target)) {
+            return true;
+        }
+        // Otherwise tap the app's search box, wait briefly, type the contact/chat name, and tap result.
+        if (tapSearchBox()) {
+            sleepQuietly(320L);
+        }
+        boolean typed = false;
+        for (int i = 0; i < 6; i++) {
+            if (typeText(target)) {
+                typed = true;
+                break;
+            }
+            sleepQuietly(180L);
+        }
+        if (!typed) {
+            return false;
+        }
+        for (int i = 0; i < 6; i++) {
+            sleepQuietly(220L);
+            AccessibilityNodeInfo root = getBestAppRoot();
+            if (root == null) {
+                continue;
+            }
+            AccessibilityNodeInfo hit = findChatResultNode(root, target.toLowerCase(Locale.ROOT), 0);
+            if (hit != null && invokeNodeOrParent(hit, AccessibilityNodeInfo.ACTION_CLICK, false)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findChatResultNode(AccessibilityNodeInfo node, String needleLower, int depth) {
+        if (node == null || depth > 24) {
+            return null;
+        }
+        if (node.isVisibleToUser() && !isEditableNode(node)) {
+            CharSequence t = node.getText();
+            if (t != null && t.toString().toLowerCase(Locale.ROOT).contains(needleLower)) {
+                return node;
+            }
+            CharSequence d = node.getContentDescription();
+            if (d != null && d.toString().toLowerCase(Locale.ROOT).contains(needleLower)) {
+                return node;
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findChatResultNode(node.getChild(i), needleLower, depth + 1);
+            if (hit != null) {
+                return hit;
+            }
+        }
+        return null;
+    }
+
+    private boolean isEditableNode(AccessibilityNodeInfo node) {
+        if (node == null) {
+            return false;
+        }
+        if (node.isEditable()) {
+            return true;
+        }
+        CharSequence cls = node.getClassName();
+        return cls != null && cls.toString().toLowerCase(Locale.ROOT).contains("edittext");
+    }
+
+    private void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+        }
+    }
+
     public boolean typeText(String text) {
         AccessibilityNodeInfo root = getBestAppRoot();
         if (root == null || text == null) {
             return false;
         }
         AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        if (target == null || !target.isEditable()) {
+        if (target == null || !isEditableNode(target)) {
             target = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
         }
-        if (target == null || !target.isEditable()) {
+        if (target == null || !isEditableNode(target)) {
             target = findFirstEditable(root, 0);
+        }
+        if (target == null) {
+            // Try common WhatsApp/chat box IDs or hints before giving up.
+            target = findNodeFuzzy(root, "entry", 0);
+            if (target == null) target = findNodeFuzzy(root, "message", 0);
+            if (target == null) target = findNodeFuzzy(root, "search_src_text", 0);
+            if (target != null && !isEditableNode(target)) {
+                invokeNodeOrParent(target, AccessibilityNodeInfo.ACTION_CLICK, false);
+                sleepQuietly(180L);
+                AccessibilityNodeInfo refreshed = getBestAppRoot();
+                target = refreshed != null ? findFirstEditable(refreshed, 0) : null;
+            }
         }
         if (target == null) {
             return false;
@@ -227,7 +376,37 @@ public class VictorAccessibilityService extends AccessibilityService {
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
-        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            return true;
+        }
+        // Retry after tapping the field center so apps like WhatsApp focus the EditText first.
+        Rect r = new Rect();
+        target.getBoundsInScreen(r);
+        if (r.width() > 0 && r.height() > 0) {
+            tapAt(r.centerX(), r.centerY());
+            sleepQuietly(140L);
+        } else {
+            target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            sleepQuietly(120L);
+        }
+        AccessibilityNodeInfo refreshed = getBestAppRoot();
+        AccessibilityNodeInfo retry = refreshed != null ? refreshed.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) : target;
+        if (retry == null || !isEditableNode(retry)) {
+            retry = refreshed != null ? findFirstEditable(refreshed, 0) : target;
+        }
+        if (retry != null && retry.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            return true;
+        }
+        // Final fallback: clipboard + ACTION_PASTE.
+        try {
+            android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cb != null && retry != null) {
+                cb.setPrimaryClip(android.content.ClipData.newPlainText("VICTOR", text));
+                return retry.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     public boolean pressEnter() {
@@ -243,16 +422,18 @@ public class VictorAccessibilityService extends AccessibilityService {
             return false;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+            if (target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId())) {
+                return true;
+            }
         }
         return target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
     }
 
     private AccessibilityNodeInfo findFirstEditable(AccessibilityNodeInfo node, int depth) {
-        if (node == null || depth > 18) {
+        if (node == null || depth > 24) {
             return null;
         }
-        if (node.isEditable() && node.isVisibleToUser()) {
+        if (isEditableNode(node) && node.isVisibleToUser()) {
             return node;
         }
         for (int i = 0; i < node.getChildCount(); i++) {
@@ -275,19 +456,21 @@ public class VictorAccessibilityService extends AccessibilityService {
         if (out.isEmpty()) {
             return "No readable text found on the current screen.";
         }
-        return out.length() > 420 ? out.substring(0, 420) + "..." : out;
+        return out.length() > 1100 ? out.substring(0, 1100) + "..." : out;
     }
 
     private void collectReadableText(AccessibilityNodeInfo node, StringBuilder sb, int depth, int[] count) {
-        if (node == null || depth > 14 || count[0] >= 28 || sb.length() > 500) {
+        if (node == null || depth > 24 || count[0] >= 60 || sb.length() > 1200) {
             return;
         }
         if (node.isVisibleToUser()) {
             CharSequence t = node.getText();
             CharSequence d = node.getContentDescription();
+            CharSequence h = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? node.getHintText() : null;
             String val = (t != null && t.length() > 0) ? t.toString().trim()
-                    : (d != null && d.length() > 0 ? d.toString().trim() : "");
-            if (!val.isEmpty() && val.length() <= 120) {
+                    : (d != null && d.length() > 0 ? d.toString().trim()
+                    : (h != null && h.length() > 0 ? h.toString().trim() : ""));
+            if (!val.isEmpty() && val.length() <= 140) {
                 if (sb.length() > 0) {
                     sb.append(". ");
                 }
@@ -319,20 +502,31 @@ public class VictorAccessibilityService extends AccessibilityService {
     }
 
     private void collectNodes(AccessibilityNodeInfo node, JSONArray out, int depth) {
-        if (node == null || out.length() >= 80 || depth > 14) {
+        if (node == null || out.length() >= 140 || depth > 24) {
             return;
         }
         try {
             CharSequence text = node.getText();
             CharSequence desc = node.getContentDescription();
-            if ((text != null && text.length() > 0) || (desc != null && desc.length() > 0) || node.isClickable() || node.isEditable()) {
+            CharSequence hint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? node.getHintText() : null;
+            String viewId = node.getViewIdResourceName();
+            boolean hasLabel = (text != null && text.length() > 0)
+                    || (desc != null && desc.length() > 0)
+                    || (hint != null && hint.length() > 0);
+            if (hasLabel || node.isClickable() || isEditableNode(node)) {
                 Rect r = new Rect();
                 node.getBoundsInScreen(r);
                 JSONObject obj = new JSONObject();
                 obj.put("text", text != null ? text.toString() : "");
                 obj.put("desc", desc != null ? desc.toString() : "");
+                if (hint != null && hint.length() > 0) {
+                    obj.put("hint", hint.toString());
+                }
+                if (viewId != null && !viewId.isEmpty()) {
+                    obj.put("id", viewId);
+                }
                 obj.put("clickable", node.isClickable());
-                obj.put("editable", node.isEditable());
+                obj.put("editable", isEditableNode(node));
                 obj.put("cx", r.centerX());
                 obj.put("cy", r.centerY());
                 out.put(obj);

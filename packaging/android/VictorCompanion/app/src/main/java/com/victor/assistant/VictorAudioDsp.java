@@ -88,7 +88,7 @@ public final class VictorAudioDsp {
                         "metallic_bass",
                         "deep, grounded, resonant alpha-leader delivery; brisk natural conversational pace, crisp consonants, firm downward cadence, calm authority, zero lag or dragging",
                         0.72f,
-                        1.06f);
+                        1.10f);
         }
     }
 
