@@ -10,11 +10,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Persistent on-device Cognitive Vault, Rule Store, Notes & Business Ledger.
+ * Persistent on-device Cognitive Vault, Rule Store, Notes, Mobile Tasks & Business Ledger.
  */
 public class VictorVaultDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "victor_vault.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 3;
 
     public VictorVaultDb(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
@@ -24,6 +24,7 @@ public class VictorVaultDb extends SQLiteOpenHelper {
     public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, title TEXT, content TEXT, tags TEXT, created_at INTEGER)");
         db.execSQL("CREATE TABLE IF NOT EXISTS leads (id INTEGER PRIMARY KEY AUTOINCREMENT, client TEXT, scope TEXT, amount_usd REAL, status TEXT, created_at INTEGER)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS mobile_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, kind TEXT, status TEXT, detail TEXT, created_at INTEGER)");
     }
 
     @Override
@@ -31,6 +32,41 @@ public class VictorVaultDb extends SQLiteOpenHelper {
         if (oldVersion < 2) {
             db.execSQL("DELETE FROM leads WHERE client IN ('Apex Digital Marketing', 'Horizon Tech Labs')");
         }
+        if (oldVersion < 3) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS mobile_tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, kind TEXT, status TEXT, detail TEXT, created_at INTEGER)");
+        }
+    }
+
+    public long addTask(String title, String kind, String status, String detail) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("title", title == null ? "" : title.trim());
+        cv.put("kind", kind == null || kind.trim().isEmpty() ? "task" : kind.trim());
+        cv.put("status", status == null || status.trim().isEmpty() ? "open" : status.trim());
+        cv.put("detail", detail == null ? "" : detail.trim());
+        cv.put("created_at", System.currentTimeMillis());
+        return db.insert("mobile_tasks", null, cv);
+    }
+
+    public List<String> listTasks(String status, String kind, int limit) {
+        List<String> out = new ArrayList<>();
+        SQLiteDatabase db = getReadableDatabase();
+        String s = status == null ? "" : status.trim();
+        String k = kind == null ? "" : kind.trim();
+        String sql = "SELECT id, kind, status, title FROM mobile_tasks WHERE (? = '' OR status = ?) AND (? = '' OR kind = ?) ORDER BY id DESC LIMIT ?";
+        try (Cursor c = db.rawQuery(sql, new String[]{s, s, k, k, String.valueOf(Math.max(1, limit))})) {
+            while (c.moveToNext()) {
+                out.add("#" + c.getLong(0) + " [" + c.getString(1) + "/" + c.getString(2) + "] " + c.getString(3));
+            }
+        }
+        return out;
+    }
+
+    public boolean completeTask(long id) {
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("status", "done");
+        return db.update("mobile_tasks", cv, "id = ?", new String[]{String.valueOf(id)}) > 0;
     }
 
     public long addLead(String client, String scope, double amountUsd, String status) {

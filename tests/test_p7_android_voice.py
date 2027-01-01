@@ -77,3 +77,46 @@ def test_android_web_hud_synced_and_bridged():
     assert "toggleHandsFree" in bridge
     assert "setAutonomyMode" in bridge
     assert "saveApiKey" in bridge
+    assert "setOrbLocked" in bridge
+    assert "centerOrb" in bridge
+    assert "setAutoManage" in bridge
+    assert "victor-fs-orb-dock" in bridge
+
+
+def test_top_middle_orb_lock_and_mobile_autopilot():
+    overlay = (JAVA_DIR / "VictorOverlayService.java").read_text(encoding="utf-8")
+    for token in (
+        "CENTER_HORIZONTAL",
+        "TopWaveOrbView",
+        "dropdownMenu",
+        "setOrbLocked",
+        "resetToTopMiddle",
+        "KEY_ORB_LOCKED",
+        "UNLOCK",
+        "FULL ORB",
+        "AUTO ON",
+    ):
+        assert token in overlay, f"Missing {token} in VictorOverlayService.java"
+
+    autopilot = (JAVA_DIR / "VictorMobileAutopilot.java").read_text(encoding="utf-8")
+    for token in (
+        "analyzeIncomingNotification",
+        "INJECTION_PATTERN",
+        "OTP_PATTERN",
+        "runHealthCycle",
+        "getSystemAccessAudit",
+        "getSummaryReport",
+    ):
+        assert token in autopilot, f"Missing {token} in VictorMobileAutopilot.java"
+
+    notif = (JAVA_DIR / "VictorNotificationService.java").read_text(encoding="utf-8")
+    assert "VictorMobileAutopilot.analyzeIncomingNotification" in notif
+
+    mcp = (JAVA_DIR / "VictorMcpForegroundService.java").read_text(encoding="utf-8")
+    assert "VictorMobileAutopilot.startLoop" in mcp
+    assert '"/autopilot"' in mcp
+
+    main = (JAVA_DIR / "MainActivity.java").read_text(encoding="utf-8")
+    for token in ("maybeAutoStartTopOrb", "applyFullscreenOrbChrome", "toggleOrbLock", "showSystemAccessDialog", "setOrbLocked"):
+        assert token in main, f"Missing {token} in MainActivity.java"
+

@@ -146,6 +146,61 @@ public final class VictorAssistantCore {
         String lower = text.toLowerCase(Locale.ROOT);
         VictorVaultDb vault = new VictorVaultDb(ctx);
 
+        // 0. Top-Middle Orb Lock / Center & Autonomous Mobile Task Manager
+        if (lower.equals("lock orb") || lower.equals("pin orb") || lower.equals("orb lock")) {
+            VictorOverlayService.setOrbLocked(ctx, true);
+            return "Top-middle orb position locked.";
+        }
+        if (lower.equals("unlock orb") || lower.equals("unpin orb") || lower.equals("orb unlock")) {
+            VictorOverlayService.setOrbLocked(ctx, false);
+            return "Top-middle orb unlocked — drag freely to reposition.";
+        }
+        if (lower.equals("center orb") || lower.equals("reset orb") || lower.contains("orb top middle")) {
+            VictorOverlayService.centerOrb();
+            return "Centered orb at top-middle of the screen.";
+        }
+        if (lower.contains("auto manage on") || lower.contains("enable auto manage") || lower.equals("autopilot on")) {
+            VictorMobileAutopilot.setEnabled(ctx, true);
+            return "Autonomous mobile task management enabled.";
+        }
+        if (lower.contains("auto manage off") || lower.contains("disable auto manage") || lower.equals("autopilot off")) {
+            VictorMobileAutopilot.setEnabled(ctx, false);
+            return "Autonomous mobile task management paused.";
+        }
+        if (lower.equals("auto summary") || lower.equals("autopilot status") || lower.equals("auto report") || lower.equals("autopilot")) {
+            VictorMobileAutopilot.runHealthCycle(ctx);
+            return VictorMobileAutopilot.getSummaryReport(ctx);
+        }
+        if (lower.equals("system access") || lower.equals("check permissions") || lower.equals("permission status") || lower.equals("access audit")) {
+            return VictorMobileAutopilot.getSystemAccessAudit(ctx);
+        }
+        if (lower.startsWith("add task ") || lower.startsWith("remind me to ") || lower.startsWith("create task ")) {
+            String title = text.replaceFirst("(?i)^(add\\s+task|remind\\s+me\\s+to|create\\s+task)\\s+", "").trim();
+            long id = vault.addTask(title, "task", "open", "Added via voice/command");
+            return "Added mobile task #" + id + ": " + title;
+        }
+        if (lower.equals("list tasks") || lower.equals("mobile tasks") || lower.equals("my tasks") || lower.equals("tasks")) {
+            List<String> tasks = vault.listTasks("open", "", 15);
+            return tasks.isEmpty()
+                    ? "No open mobile tasks. Say 'add task <title>' to create one."
+                    : "Open Mobile Tasks (" + tasks.size() + "):\n" + String.join("\n", tasks);
+        }
+        if (lower.equals("drafts") || lower.equals("show drafts") || lower.equals("reply drafts")) {
+            List<String> drafts = vault.listTasks("open", "draft", 10);
+            return drafts.isEmpty()
+                    ? "No pending auto-generated reply drafts."
+                    : "Auto-Generated Reply Drafts (" + drafts.size() + "):\n" + String.join("\n", drafts);
+        }
+        if (lower.matches("(?i)^(complete|done|finish)\\s+task\\s+#?\\d+$")) {
+            Matcher tm = Pattern.compile("\\d+").matcher(lower);
+            if (tm.find()) {
+                long tid = Long.parseLong(tm.group());
+                return vault.completeTask(tid)
+                        ? "Marked mobile task #" + tid + " as done."
+                        : "Task #" + tid + " not found.";
+            }
+        }
+
         // 1. Hardware: Flashlight / Torch
         if (lower.contains("flashlight") || lower.contains("torch")) {
             return setFlashlight(ctx, !lower.contains("off"));
@@ -567,6 +622,29 @@ public final class VictorAssistantCore {
             return "Opened URL " + u + ".";
         }
         if (lower.startsWith("open ") || lower.startsWith("launch ")) {
+            Matcher macro = Pattern.compile("(?i)^(?:open|launch)\\s+(.+?)\\s+and\\s+(search|type)\\s+(?:for\\s+)?(.+)$").matcher(text);
+            if (macro.find()) {
+                String appName = macro.group(1).trim();
+                String act = macro.group(2).toLowerCase(Locale.ROOT);
+                String payload = macro.group(3).trim();
+                String launchMsg = launchAppByName(ctx, appName);
+                try {
+                    Thread.sleep(900L);
+                } catch (InterruptedException ignored) {
+                }
+                VictorAccessibilityService acc = VictorAccessibilityService.getInstance();
+                if (acc == null) {
+                    return launchMsg + " (Enable VICTOR System Automation in Accessibility Settings to " + act + " automatically.)";
+                }
+                boolean typed = acc.typeText(payload);
+                if (typed && "search".equals(act)) {
+                    acc.pressEnter();
+                    return launchMsg + " Searched for '" + payload + "'.";
+                }
+                return typed
+                        ? launchMsg + " Typed '" + payload + "'."
+                        : launchMsg + " App opened, but no editable input field was focused.";
+            }
             String appQuery = text.substring(text.indexOf(' ') + 1).trim();
             if (appQuery.equalsIgnoreCase("settings")) {
                 ctx.startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

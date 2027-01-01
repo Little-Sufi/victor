@@ -65,6 +65,7 @@ public class VictorNotificationService extends NotificationListenerService {
             while (recent.size() > MAX_ITEMS) {
                 recent.removeLast();
             }
+            VictorMobileAutopilot.analyzeIncomingNotification(this, sbn.getPackageName(), title, text);
         } catch (Exception ignored) {
         }
     }

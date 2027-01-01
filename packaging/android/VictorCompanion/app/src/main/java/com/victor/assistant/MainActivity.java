@@ -17,13 +17,17 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -45,8 +49,8 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Full-Screen WebView Aurora Orb HUD Activity + Dedicated In-App VICTOR Voice Engine.
- * Never invokes Google's native voice search popup dialog.
+ * Full-Screen Immersive Aurora Orb HUD + In-App VICTOR Voice Engine + Top-Middle Orb Controller.
+ * Zero Google native voice search popups.
  */
 public class MainActivity extends Activity implements VictorVoiceEngine.Listener {
     private static final int REQ_PERMS = 1002;
@@ -57,21 +61,22 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     private VictorVoiceEngine voiceEngine;
     private WebView webView;
     private TextToSpeech tts;
+    private LinearLayout quickBar;
     private Button micBtn;
     private Button hfBtn;
+    private Button lockBtn;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger utteranceSeq = new AtomicInteger(0);
 
     private volatile boolean muted = false;
     private volatile boolean handsFreeMode = false;
     private volatile String status = "idle";
-    private volatile String subtitle = "VICTOR Android Online — tap MIC for in-app voice.";
+    private volatile String subtitle = "VICTOR Android Online — tap MIC or top-middle orb.";
     private volatile String activeVoice = "Charon";
     private volatile String activeChar = "optimus_prime";
     private volatile String windowMode = "compact";
     private volatile String autonomyMode = "autopilot";
     private volatile boolean alwaysOnTop = true;
-    private volatile boolean overlayRunning = false;
     private volatile float inputLevel = 0f;
     private volatile float outputLevel = 0f;
     private long lastLevelPushMs = 0L;
@@ -84,6 +89,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         webServer = new VictorLocalWebServer(this);
         webServer.start();
         startForegroundService(new Intent(this, VictorMcpForegroundService.class));
+        maybeAutoStartTopOrb();
 
         voiceEngine = new VictorVoiceEngine(this, this);
 
@@ -113,20 +119,18 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#070B12"));
 
-        // Compact native quick bar stacked ABOVE WebView so nothing overlaps HUD buttons.
-        LinearLayout quickBar = new LinearLayout(this);
+        // Compact native quick bar stacked ABOVE WebView (hidden automatically in Full-Screen Orb mode).
+        quickBar = new LinearLayout(this);
         quickBar.setOrientation(LinearLayout.HORIZONTAL);
         quickBar.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-        quickBar.setPadding(16, 10, 16, 10);
+        quickBar.setPadding(12, 8, 12, 8);
         quickBar.setBackgroundColor(Color.parseColor("#08131E"));
 
         TextView badge = new TextView(this);
-        badge.setText("VICTOR VOICE");
+        badge.setText("VICTOR");
         badge.setTextSize(11f);
         badge.setTextColor(Color.parseColor("#7DD3FC"));
-        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        badge.setLayoutParams(badgeLp);
+        badge.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         quickBar.addView(badge);
 
         micBtn = makeQuickBtn("MIC", "#10B981");
@@ -136,6 +140,11 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         hfBtn = makeQuickBtn("HF OFF", "#334155");
         hfBtn.setOnClickListener(v -> toggleHandsFreeMode());
         quickBar.addView(hfBtn);
+
+        lockBtn = makeQuickBtn(VictorOverlayService.isOrbLocked(this) ? "UNLOCK" : "LOCK",
+                VictorOverlayService.isOrbLocked(this) ? "#D97706" : "#334155");
+        lockBtn.setOnClickListener(v -> toggleOrbLock());
+        quickBar.addView(lockBtn);
 
         Button orbBtn = makeQuickBtn("ORB", "#0891B2");
         orbBtn.setOnClickListener(v -> toggleFloatingOrb());
@@ -175,21 +184,64 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         startPcSyncLoop();
     }
 
+    private void maybeAutoStartTopOrb() {
+        SharedPreferences prefs = getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE);
+        boolean wantOverlay = prefs.getBoolean(VictorOverlayService.KEY_OVERLAY_ENABLED, true);
+        if (wantOverlay && Settings.canDrawOverlays(this) && !VictorOverlayService.isRunning()) {
+            try {
+                startForegroundService(new Intent(this, VictorOverlayService.class));
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void applyFullscreenOrbChrome(boolean fullscreen) {
+        uiHandler.post(() -> {
+            if (quickBar != null) {
+                quickBar.setVisibility(fullscreen ? View.GONE : View.VISIBLE);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController ctrl = getWindow().getInsetsController();
+                if (ctrl != null) {
+                    if (fullscreen) {
+                        ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                        ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    } else {
+                        ctrl.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    }
+                }
+            } else {
+                View decor = getWindow().getDecorView();
+                if (fullscreen) {
+                    //noinspection deprecation
+                    decor.setSystemUiVisibility(
+                            View.SYSTEM_UI_FLAG_FULLSCREEN
+                                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+                } else {
+                    //noinspection deprecation
+                    decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+                }
+            }
+        });
+    }
+
     private Button makeQuickBtn(String label, String hexBg) {
         Button b = new Button(this);
         b.setText(label);
-        b.setTextSize(10.5f);
+        b.setTextSize(10f);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setBackgroundColor(Color.parseColor(hexBg));
-        b.setPadding(18, 6, 18, 6);
+        b.setPadding(14, 6, 14, 6);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.setMarginStart(8);
+        lp.setMarginStart(6);
         b.setLayoutParams(lp);
         return b;
     }
@@ -209,7 +261,20 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                 hfBtn.setText(handsFreeMode ? "HF ON" : "HF OFF");
                 hfBtn.setBackgroundColor(Color.parseColor(handsFreeMode ? "#0EA5E9" : "#334155"));
             }
+            if (lockBtn != null) {
+                boolean locked = VictorOverlayService.isOrbLocked(this);
+                lockBtn.setText(locked ? "UNLOCK" : "LOCK");
+                lockBtn.setBackgroundColor(Color.parseColor(locked ? "#D97706" : "#334155"));
+            }
         });
+    }
+
+    private void toggleOrbLock() {
+        boolean next = !VictorOverlayService.isOrbLocked(this);
+        VictorOverlayService.setOrbLocked(this, next);
+        subtitle = next ? "Top-middle orb LOCKED in place." : "Top-middle orb UNLOCKED — drag freely.";
+        updateQuickButtons();
+        pushStateToHud();
     }
 
     private void toggleHandsFreeMode() {
@@ -222,6 +287,16 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         if (handsFreeMode && !voiceEngine.isListening()) {
             startVoiceCapture();
         }
+    }
+
+    private void setViewMode(String mode) {
+        String clean = mode == null ? "compact" : mode.trim().toLowerCase(Locale.ROOT);
+        if ("fullscreen_orb".equals(clean) || "full_orb".equals(clean)) {
+            clean = "orb_window";
+        }
+        windowMode = clean;
+        applyFullscreenOrbChrome("orb_window".equals(clean));
+        pushStateToHud();
     }
 
     private void scheduleTelemetryPush() {
@@ -243,6 +318,10 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             String aiKey = prefs.getString(VictorAssistantCore.KEY_AI_API_KEY, "").trim();
             String gemKey = prefs.getString(VictorAssistantCore.KEY_GEMINI_API_KEY, "").trim();
             boolean geminiSet = !gemKey.isEmpty() || ("gemini".equals(aiProv) && !aiKey.isEmpty());
+            boolean locked = VictorOverlayService.isOrbLocked(this);
+            boolean autoManage = VictorMobileAutopilot.isEnabled(this);
+
+            VictorOverlayService.pushState(status, Math.max(inputLevel, outputLevel), locked, autoManage);
 
             state.put("provider", VictorPcLinkClient.isPaired(this) ? ("pc+" + aiProv) : aiProv);
             state.put("status", status);
@@ -250,6 +329,8 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             state.put("muted", muted);
             state.put("hibernating", false);
             state.put("always_on_top", alwaysOnTop);
+            state.put("orb_locked", locked);
+            state.put("auto_manage", autoManage);
             state.put("link", VictorPcLinkClient.isPaired(this) ? "ONLINE · PC PAIRED" : "ONLINE");
             state.put("window_mode", windowMode);
             state.put("active_character", activeChar);
@@ -275,7 +356,9 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
                     .put("paused", false)
                     .put("action_speed", "fast")
                     .put("focus_mode", "automatic"));
-            state.put("autopilot", new JSONObject().put("mode", autonomyMode));
+            state.put("autopilot", new JSONObject()
+                    .put("mode", autoManage ? autonomyMode : "observer")
+                    .put("digest", VictorMobileAutopilot.getLastDigest()));
         } catch (Exception ignored) {
         }
         return state.toString();
@@ -294,6 +377,11 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     }
 
     private void pushLevelsThrottled() {
+        VictorOverlayService.pushState(
+                status,
+                Math.max(inputLevel, outputLevel),
+                VictorOverlayService.isOrbLocked(this),
+                VictorMobileAutopilot.isEnabled(this));
         long now = System.currentTimeMillis();
         if (now - lastLevelPushMs < 75L) {
             return;
@@ -354,12 +442,10 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             clean = clean.substring(0, 750);
         }
 
-        VictorAudioDsp.VoicePreset preset = VictorAudioDsp.resolvePreset(activeChar);
         String uttId = "victor_dsp_" + utteranceSeq.incrementAndGet();
         File wavFile = new File(getCacheDir(), uttId + ".wav");
         int res = tts.synthesizeToFile(clean, null, wavFile, uttId);
         if (res != TextToSpeech.SUCCESS) {
-            // Fallback to direct in-app TextToSpeech stream without Google search UI.
             tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "victor_direct_" + uttId);
             uiHandler.postDelayed(this::handleTtsFallbackFinish, Math.max(1800, clean.length() * 55L));
         }
@@ -401,10 +487,8 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     private boolean handleLocalUiVoiceCommand(String raw) {
         String lower = VictorAssistantCore.normalizeVoiceInput(raw).toLowerCase(Locale.ROOT);
         if (lower.equals("hands free on") || lower.equals("enable hands free") || lower.equals("continuous listening")) {
-            if (!handsFreeMode) {
-                handsFreeMode = true;
-                updateQuickButtons();
-            }
+            handsFreeMode = true;
+            updateQuickButtons();
             announceLocal("Hands-free continuous listening enabled.");
             return true;
         }
@@ -413,6 +497,23 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             voiceEngine.cancelListening();
             updateQuickButtons();
             announceLocal("Hands-free mode disabled.");
+            return true;
+        }
+        if (lower.equals("lock orb") || lower.equals("pin orb") || lower.equals("orb lock")) {
+            VictorOverlayService.setOrbLocked(this, true);
+            updateQuickButtons();
+            announceLocal("Top-middle orb locked in place.");
+            return true;
+        }
+        if (lower.equals("unlock orb") || lower.equals("unpin orb") || lower.equals("orb unlock")) {
+            VictorOverlayService.setOrbLocked(this, false);
+            updateQuickButtons();
+            announceLocal("Top-middle orb unlocked.");
+            return true;
+        }
+        if (lower.equals("center orb") || lower.equals("reset orb") || lower.contains("orb top middle")) {
+            VictorOverlayService.centerOrb();
+            announceLocal("Centered orb at top-middle.");
             return true;
         }
         if (lower.equals("mute victor") || lower.equals("quiet victor")) {
@@ -426,27 +527,25 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             announceLocal("VICTOR voice active.");
             return true;
         }
-        if (lower.contains("floating orb") && (lower.contains("show") || lower.contains("on") || lower.contains("enable"))) {
+        if ((lower.contains("floating orb") || lower.contains("top orb")) && (lower.contains("show") || lower.contains("on") || lower.contains("enable"))) {
             uiHandler.post(() -> {
-                if (!overlayRunning) toggleFloatingOrb();
+                if (!VictorOverlayService.isRunning()) toggleFloatingOrb();
             });
             return true;
         }
-        if (lower.contains("floating orb") && (lower.contains("hide") || lower.contains("off") || lower.contains("close"))) {
+        if ((lower.contains("floating orb") || lower.contains("top orb")) && (lower.contains("hide") || lower.contains("off") || lower.contains("close"))) {
             uiHandler.post(() -> {
-                if (overlayRunning) toggleFloatingOrb();
+                if (VictorOverlayService.isRunning()) toggleFloatingOrb();
             });
             return true;
         }
-        if (lower.equals("open big orb") || lower.equals("big orb")) {
-            windowMode = "orb_window";
-            pushStateToHud();
-            announceLocal("Switched to Big Orb Studio.");
+        if (lower.contains("full screen orb") || lower.contains("fullscreen orb") || lower.equals("open big orb") || lower.equals("big orb")) {
+            setViewMode("orb_window");
+            announceLocal("Full-screen orb mode active.");
             return true;
         }
-        if (lower.equals("open dashboard") || lower.equals("show dashboard")) {
-            windowMode = "expanded_pill";
-            pushStateToHud();
+        if (lower.equals("open dashboard") || lower.equals("show dashboard") || lower.equals("exit full screen")) {
+            setViewMode("expanded_pill");
             announceLocal("Dashboard ready.");
             return true;
         }
@@ -573,7 +672,7 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             return;
         }
         if (!voiceEngine.isListening() && !voiceEngine.hasAudioTranscriptionProvider()) {
-            subtitle = "Configure a Gemini, Groq, or OpenAI key in SETUP for VICTOR in-app voice (no Google popup).";
+            subtitle = "Configure a Gemini, Groq, or OpenAI key in SETUP for VICTOR in-app voice (zero Google popups).";
             pushStateToHud();
             showAiProviderDialog();
             return;
@@ -590,75 +689,125 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             return;
         }
         Intent svc = new Intent(this, VictorOverlayService.class);
-        if (overlayRunning) {
+        if (VictorOverlayService.isRunning()) {
+            getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE)
+                    .edit().putBoolean(VictorOverlayService.KEY_OVERLAY_ENABLED, false).apply();
             stopService(svc);
-            overlayRunning = false;
-            subtitle = "Floating Orb minimized cleanly.";
+            subtitle = "Top-middle Orb hidden.";
         } else {
+            getSharedPreferences(VictorAssistantCore.PREFS_NAME, MODE_PRIVATE)
+                    .edit().putBoolean(VictorOverlayService.KEY_OVERLAY_ENABLED, true).apply();
             startForegroundService(svc);
-            overlayRunning = true;
-            subtitle = "Floating Orb active — minimizing main cockpit.";
+            subtitle = "Top-middle Orb active above all apps.";
             moveTaskToBack(true);
         }
         pushStateToHud();
     }
 
+    private void showSystemAccessDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("VICTOR System Access Checklist")
+                .setMessage(VictorMobileAutopilot.getSystemAccessAudit(this))
+                .setPositiveButton("Grant Runtime Perms", (d, w) -> requestAllRuntimePermissions())
+                .setNeutralButton("Accessibility", (d, w) -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void requestIgnoreBatteryOptimizations() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } else {
+                subtitle = "Unrestricted background execution is already enabled.";
+                pushStateToHud();
+            }
+        } catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        }
+    }
+
     private void showAndroidControlSheet() {
+        boolean locked = VictorOverlayService.isOrbLocked(this);
+        boolean autoOn = VictorMobileAutopilot.isEnabled(this);
         String[] options = new String[]{
+                "System Access Checklist (Live Permission Status)",
                 "Configure AI Provider (Gemini / OpenRouter / Groq / OpenAI / Ollama LAN)",
+                "Full-Screen Immersive Orb Mode",
+                locked ? "Unlock Top-Middle Orb Position" : "Lock Top-Middle Orb Position",
+                "Center Orb at Top-Middle",
+                autoOn ? "Pause Auto-Manage Mobile Tasks (Currently ON)" : "Enable Auto-Manage Mobile Tasks (Currently OFF)",
+                "View Mobile Tasks & Auto-Reply Drafts",
                 "Pair with PC VICTOR (6-Digit Security Code)",
-                "Run Network Port / HTTP Security Scan",
-                "Open Neural Architecture 3D Viewer",
-                "Sync & Read PC Data Exchange Inbox",
-                "Run Android Security Posture Audit",
-                "Audit Installed User vs System Apps",
                 "Set VICTOR as Default Digital Assistant",
                 "Enable System UI Automation (Accessibility)",
-                "Enable Notification Hub Listener",
+                "Enable Notification Hub & Auto-Triage",
                 "Grant Do Not Disturb / Brightness Control Access",
-                "Grant Phone / Contacts / Mic / Camera Permissions"
+                "Allow Unrestricted Background (Battery Optimization)",
+                "Grant Phone / Contacts / Mic / Camera Permissions",
+                "Run Network Port / HTTP Security Scan",
+                "Open Neural Architecture 3D Viewer"
         };
         new AlertDialog.Builder(this)
                 .setTitle("VICTOR Full Control & AI Setup")
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
                         case 0:
-                            showAiProviderDialog();
+                            showSystemAccessDialog();
                             break;
                         case 1:
-                            showPairPcDialog();
+                            showAiProviderDialog();
                             break;
                         case 2:
-                            showNetworkScanDialog();
+                            setViewMode("orb_window");
                             break;
                         case 3:
+                            toggleOrbLock();
+                            break;
+                        case 4:
+                            VictorOverlayService.centerOrb();
+                            subtitle = "Orb centered at top-middle.";
+                            pushStateToHud();
+                            break;
+                        case 5:
+                            VictorMobileAutopilot.setEnabled(this, !autoOn);
+                            subtitle = !autoOn ? "Auto-manage mobile tasks enabled." : "Auto-manage mobile tasks paused.";
+                            pushStateToHud();
+                            break;
+                        case 6:
+                            runAssistantCommand("auto summary");
+                            break;
+                        case 7:
+                            showPairPcDialog();
+                            break;
+                        case 8:
+                            requestAssistantRole();
+                            break;
+                        case 9:
+                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                            break;
+                        case 10:
+                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                            break;
+                        case 11:
+                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                            break;
+                        case 12:
+                            requestIgnoreBatteryOptimizations();
+                            break;
+                        case 13:
+                            requestAllRuntimePermissions();
+                            break;
+                        case 14:
+                            showNetworkScanDialog();
+                            break;
+                        case 15:
                             if (webView != null) {
                                 webView.loadUrl("http://127.0.0.1:" + VictorLocalWebServer.PORT + "/memory_city.html");
                             }
-                            break;
-                        case 4:
-                            runAssistantCommand("pc inbox");
-                            break;
-                        case 5:
-                            runAssistantCommand("security report");
-                            break;
-                        case 6:
-                            runAssistantCommand("audit apps");
-                            break;
-                        case 7:
-                            requestAssistantRole();
-                            break;
-                        case 8:
-                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                            break;
-                        case 9:
-                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-                            break;
-                        case 10:
-                            startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
-                            break;
-                        case 11:
-                            requestAllRuntimePermissions();
                             break;
                     }
                 })
@@ -816,19 +965,31 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
         handleLaunchIntent(intent);
     }
 
     private void handleLaunchIntent(Intent intent) {
-        if (intent != null && (intent.getBooleanExtra("auto_listen", false)
+        if (intent == null) {
+            return;
+        }
+        String mode = intent.getStringExtra("window_mode");
+        if (mode != null && !mode.trim().isEmpty()) {
+            setViewMode(mode);
+        }
+        if (intent.getBooleanExtra("auto_listen", false)
                 || Intent.ACTION_ASSIST.equals(intent.getAction())
-                || Intent.ACTION_VOICE_COMMAND.equals(intent.getAction()))) {
+                || Intent.ACTION_VOICE_COMMAND.equals(intent.getAction())) {
             uiHandler.postDelayed(this::startVoiceCapture, 300);
         }
     }
 
     @Override
     public void onBackPressed() {
+        if ("orb_window".equals(windowMode)) {
+            setViewMode("compact");
+            return;
+        }
         if (webView != null && webView.getUrl() != null && webView.getUrl().contains("memory_city.html")) {
             webView.loadUrl("http://127.0.0.1:" + VictorLocalWebServer.PORT + "/index.html");
             return;
@@ -872,6 +1033,38 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         }
 
         @JavascriptInterface
+        public void toggleFloatingOrb() {
+            uiHandler.post(MainActivity.this::toggleFloatingOrb);
+        }
+
+        @JavascriptInterface
+        public void setOrbLocked(boolean locked) {
+            VictorOverlayService.setOrbLocked(MainActivity.this, locked);
+            updateQuickButtons();
+            subtitle = locked ? "Top-middle orb locked." : "Top-middle orb unlocked.";
+            pushStateToHud();
+        }
+
+        @JavascriptInterface
+        public void centerOrb() {
+            VictorOverlayService.centerOrb();
+            subtitle = "Orb centered at top-middle.";
+            pushStateToHud();
+        }
+
+        @JavascriptInterface
+        public void setAutoManage(boolean enabled) {
+            VictorMobileAutopilot.setEnabled(MainActivity.this, enabled);
+            subtitle = enabled ? "Auto-manage mobile tasks active." : "Auto-manage mobile tasks paused.";
+            pushStateToHud();
+        }
+
+        @JavascriptInterface
+        public void openSystemAccessAudit() {
+            uiHandler.post(MainActivity.this::showSystemAccessDialog);
+        }
+
+        @JavascriptInterface
         public void toggleMute() {
             muted = !muted;
             if (muted) {
@@ -898,12 +1091,8 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
             String clean = mode == null ? "compact" : mode.trim().toLowerCase(Locale.ROOT);
             if ("hidden".equals(clean) || "minimized".equals(clean)) {
                 uiHandler.post(() -> moveTaskToBack(true));
-            } else if ("compact".equals(clean)) {
-                windowMode = "compact";
-                pushStateToHud();
             } else {
-                windowMode = clean;
-                pushStateToHud();
+                setViewMode(clean);
             }
         }
 
@@ -911,9 +1100,9 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         public void setAlwaysOnTop(boolean enabled) {
             alwaysOnTop = enabled;
             uiHandler.post(() -> {
-                if (enabled && !overlayRunning) {
+                if (enabled && !VictorOverlayService.isRunning()) {
                     toggleFloatingOrb();
-                } else if (!enabled && overlayRunning) {
+                } else if (!enabled && VictorOverlayService.isRunning()) {
                     toggleFloatingOrb();
                 }
             });
@@ -924,13 +1113,15 @@ public class MainActivity extends Activity implements VictorVoiceEngine.Listener
         public void setAutonomyMode(String mode) {
             String clean = mode == null ? "autopilot" : mode.trim().toLowerCase(Locale.ROOT);
             autonomyMode = clean;
+            boolean enableAuto = !"observer".equals(clean);
+            VictorMobileAutopilot.setEnabled(MainActivity.this, enableAuto);
             subtitle = "Autonomy mode: " + clean.toUpperCase(Locale.ROOT);
             pushStateToHud();
         }
 
         @JavascriptInterface
         public void runVictorBriefing() {
-            runAssistantCommand("briefing");
+            runAssistantCommand("auto summary");
         }
 
         @JavascriptInterface

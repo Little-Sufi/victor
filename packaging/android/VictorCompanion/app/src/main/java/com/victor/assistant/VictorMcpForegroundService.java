@@ -46,6 +46,7 @@ public class VictorMcpForegroundService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (!running) {
             running = true;
+            VictorMobileAutopilot.startLoop(this);
             Thread t = new Thread(this::serveLoop, "victor-android-mcp");
             t.setDaemon(true);
             t.start();
@@ -86,6 +87,14 @@ public class VictorMcpForegroundService extends Service {
                     payload = new JSONObject()
                             .put("status", "ok")
                             .put("notifications", VictorNotificationService.getRecentArray())
+                            .toString();
+                    break;
+                case "/autopilot":
+                    payload = new JSONObject()
+                            .put("status", "ok")
+                            .put("enabled", VictorMobileAutopilot.isEnabled(this))
+                            .put("digest", VictorMobileAutopilot.getLastDigest())
+                            .put("triage", VictorMobileAutopilot.getRecentTriageArray())
                             .toString();
                     break;
                 case "/apps":
@@ -137,7 +146,7 @@ public class VictorMcpForegroundService extends Service {
                     payload = new JSONObject()
                             .put("service", "VICTOR Android Assistant MCP")
                             .put("status", "online")
-                            .put("endpoints", new String[]{"/status", "/telemetry", "/notifications", "/apps", "/security", "/ui/tree", "/ui/tap", "/ui/global", "/flashlight", "/command"})
+                            .put("endpoints", new String[]{"/status", "/telemetry", "/notifications", "/autopilot", "/apps", "/security", "/ui/tree", "/ui/tap", "/ui/global", "/flashlight", "/command"})
                             .toString();
                     break;
             }
@@ -153,6 +162,7 @@ public class VictorMcpForegroundService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        VictorMobileAutopilot.stopLoop();
         try {
             if (serverSocket != null) {
                 serverSocket.close();
